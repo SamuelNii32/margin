@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { normalizeSelectionOffsets, validateSelectionText } from '../src/selectionAnchor.ts'
+import { isRectVisible, positionSelectionAction, positionVocabularyCard, vocabularyPresentation, wideReaderLayout, wideReaderLayoutBreakpoint, wideReaderLayoutWidth } from '../src/selectionPosition.ts'
+import { createVocabularyRequestGate } from '../src/vocabularyRequestGate.ts'
+import { cardWheelDecision } from '../src/panelScroll.ts'
+
+const reader = readFileSync(new URL('../src/components/Reader.tsx', import.meta.url), 'utf8')
+const panel = readFileSync(new URL('../src/components/VocabularyPanel.tsx', import.meta.url), 'utf8')
+const notes = readFileSync(new URL('../src/components/VocabularyNotes.tsx', import.meta.url), 'utf8')
+const api = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8')
+const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+
+test('selection limits preserve apostrophes, hyphens, punctuation, and unicode', () => {
+  assert.equal(validateSelectionText('author’s co‑operative'), undefined)
+  assert.equal(validateSelectionText('“café”'), undefined)
+  assert.match(validateSelectionText(Array.from({ length: 13 }, (_, index) => `word${index}`).join(' ')) ?? '', /12 words/)
+  assert.match(validateSelectionText('a'.repeat(161)) ?? '', /160 characters/)
+  assert.match(validateSelectionText('— …') ?? '', /letters or numbers/)
+})
+
+test('partial endpoint words expand without changing valid terms', () => {
+  assert.deepEqual(normalizeSelectionOffsets('lasting success matters', 8, 11), {
+    startOffset: 8, endOffset: 15, selectedText: 'success', expandedFrom: 'suc',
+  })
+  assert.deepEqual(normalizeSelectionOffsets("an author's well-being", 3, 11), {
+    startOffset: 3, endOffset: 11, selectedText: "author's", expandedFrom: undefined,
+  })
+  assert.deepEqual(normalizeSelectionOffsets('find durable progress here', 7, 18), {
+    startOffset: 5, endOffset: 21, selectedText: 'durable progress', expandedFrom: 'rable progr',
+  })
+})
+
+test('context action clamps while the desktop card prefers margins then clears the selection vertically', () => {
+  assert.equal(vocabularyPresentation(599), 'sheet')
+  assert.equal(vocabularyPresentation(600), 'card')
+  assert.equal(vocabularyPresentation(1187), 'card')
+  assert.equal(vocabularyPresentation(1188), 'side')
+  assert.equal(wideReaderLayoutWidth, 1124)
+  assert.equal(wideReaderLayoutBreakpoint, 1188)
+  const rect = { left: 4, right: 54, top: 82, bottom: 104, width: 50, height: 22 }
+  assert.deepEqual(positionSelectionAction(rect, { width: 90, height: 32 }, { width: 320, height: 500 }, 76),
+    { left: 10, top: 114, placement: 'below' })
+  assert.equal(positionSelectionAction({ ...rect, top: 600, bottom: 622 }, { width: 90, height: 32 }, { width: 320, height: 500 }, 76), null)
+  const anchor = { ...rect, left: 700, right: 760, top: 400, bottom: 422 }
+  const reading = { left: 350, right: 1170, top: 100, bottom: 900, width: 820, height: 800 }
+  const card = positionVocabularyCard(anchor, reading, { width: 360, height: 420 }, { width: 1600, height: 900 }, 76)
+  assert.deepEqual(card, { left: 1194, top: 376, placement: 'right', maxHeight: 792, width: 360 })
+  assert.ok(card!.left >= reading.right + wideReaderLayout.vocabularyGap)
+
+  const leftReading = { ...reading, left: 430, right: 1250 }
+  const leftCard = positionVocabularyCard(anchor, leftReading, { width: 360, height: 420 }, { width: 1600, height: 900 }, 76)
+  assert.deepEqual(leftCard, { left: 46, top: 376, placement: 'left', maxHeight: 792, width: 360 })
+  assert.ok(leftCard!.left + 360 <= leftReading.left - wideReaderLayout.vocabularyGap)
+
+  const reservedReader = { ...reading, left: 78, right: 818, width: 740 }
+  const reservedCard = positionVocabularyCard(anchor, reservedReader, { width: 360, height: 420 }, { width: 1280, height: 900 }, 76)
+  assert.deepEqual(reservedCard, { left: 842, top: 376, placement: 'right', maxHeight: 792, width: 360 })
+
+  const laptopReading = { ...reading, left: 272.5, right: 1092.5 }
+  const laptopCard = positionVocabularyCard(anchor, laptopReading, { width: 360, height: 420 }, { width: 1365, height: 900 }, 76)
+  assert.deepEqual(laptopCard, { left: 545, top: 434, placement: 'below', maxHeight: 450, width: 360 })
+  assert.ok(laptopCard!.top > anchor.bottom)
+
+  const lowAnchor = { ...anchor, top: 700, bottom: 722 }
+  const aboveCard = positionVocabularyCard(lowAnchor, laptopReading, { width: 360, height: 420 }, { width: 1365, height: 900 }, 76)
+  assert.deepEqual(aboveCard, { left: 545, top: 268, placement: 'above', maxHeight: 596, width: 360 })
+  assert.ok(aboveCard!.top + 420 < lowAnchor.top)
+  assert.equal(isRectVisible({ top: 900, bottom: 930 }, { width: 1365, height: 900 }, 76), false)
+})
+
+test('late and out-of-order responses cannot replace the latest panel request', () => {
+  const gate = createVocabularyRequestGate()
+  const first = gate.begin()
+  const second = gate.begin()
+  assert.equal(gate.isCurrent(first), false)
+  assert.equal(gate.isCurrent(second), true)
+  gate.invalidate()
+  assert.equal(gate.isCurrent(second), false)
+})
+
+test('reader captures paragraph anchors and only blocks progress for overlay vocabulary modes', () => {
+  assert.match(reader, /selectionAnchor\(browserSelection\.getRangeAt\(0\), articleRef\.current\)/)
+  assert.match(reader, /data-paragraph-id=\{paragraph\.id\}/)
+  assert.match(reader, /window\.getSelection\(\)\?\.removeAllRanges\(\)/)
+  assert.match(reader, /document\.addEventListener\('pointerdown', onPointerDown, true\)/)
+  assert.match(reader, /onPointerDown=\{event => event\.preventDefault\(\)\}/)
+  assert.match(reader, /selection\.expandedFrom \? `Explain/)
+  assert.match(reader, /vocabularyBlocksProgress\.current \|\| conflictPosition\.current/)
+  assert.match(reader, /pendingLayoutAnchor\.current = captureCurrentReadingAnchor\(\)/)
+  assert.match(reader, /vocabulary-side-open/)
+  assert.match(reader, /vocabularyModeRef\.current !== 'side'/)
+  assert.match(reader, /onPreviewSource=\{openPreview\}/)
+})
+
+test('panel has separate non-modal card and modal sheet accessibility', () => {
+  assert.match(panel, /aria-modal=\{presentation === 'sheet' \? 'true' : 'false'\}/)
+  assert.match(panel, /aria-live="polite"/)
+  assert.match(panel, /event\.key === 'Escape'/)
+  assert.match(panel, /presentation !== 'sheet'/)
+  assert.match(panel, /presentation === 'card'/)
+  assert.match(panel, /nextPresentation === 'card' && !isRectVisible/)
+  assert.match(panel, /Retry saving/)
+  assert.match(panel, /PDF p\. \{sourcePage\}/)
+  assert.match(panel, /Saved to vocabulary/)
+  assert.match(panel, /AI explanations aren’t configured/)
+  assert.match(panel, /errorCode !== 'ai_not_configured'/)
+  assert.match(panel, /<summary>In your book<\/summary>/)
+  assert.match(panel, /open=\{sourceExpanded\}/)
+  assert.match(panel, /rangeFromTextOffsets/)
+  assert.doesNotMatch(panel, /selection\.rect/)
+})
+
+test('API and notes UI list, regroup, preview, and remove only persisted notes', () => {
+  assert.match(api, /vocabulary-explanations\/retry-save/)
+  assert.match(api, /getVocabularyNotes/)
+  assert.match(api, /deleteVocabularyNote/)
+  assert.match(notes, /note\.sectionId \?\? `\$\{note\.sectionOrder\}:\$\{note\.sectionTitle\}`/)
+  assert.match(notes, /setPreviewPage\(note\.sourcePage\)/)
+  assert.match(notes, /Remove note/)
+})
+
+test('card and sheet have bounded scrolling and phone safe-area controls', () => {
+  assert.match(css, /\.vocabulary-panel-body[^}]*overflow-y: auto/)
+  assert.match(css, /\.vocabulary-sheet[^}]*max-height: min\(68dvh/)
+  assert.match(css, /\.vocabulary-panel-meta[^}]*env\(safe-area-inset-bottom\)/)
+  assert.match(css, /\.vocabulary-card \.vocabulary-panel:not/)
+})
+
+test('card wheel input stays in the panel and cannot chain into reader scrolling', () => {
+  assert.deepEqual(cardWheelDecision({ deltaY: 120, scrollTop: 40, scrollHeight: 500, clientHeight: 200, targetInsideBody: true }),
+    { consume: true, preventDefault: false })
+  assert.deepEqual(cardWheelDecision({ deltaY: 120, scrollTop: 300, scrollHeight: 500, clientHeight: 200, targetInsideBody: true }),
+    { consume: true, preventDefault: true })
+  assert.deepEqual(cardWheelDecision({ deltaY: -80, scrollTop: 0, scrollHeight: 500, clientHeight: 200, targetInsideBody: true }),
+    { consume: true, preventDefault: true })
+  assert.deepEqual(cardWheelDecision({ deltaY: 90, scrollTop: 25, scrollHeight: 500, clientHeight: 200, targetInsideBody: false }),
+    { consume: true, preventDefault: true, nextScrollTop: 115 })
+  assert.deepEqual(cardWheelDecision({ deltaY: 90, scrollTop: 0, scrollHeight: 180, clientHeight: 200, targetInsideBody: false }),
+    { consume: true, preventDefault: true, nextScrollTop: 0 })
+})

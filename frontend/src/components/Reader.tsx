@@ -1,0 +1,466 @@
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ApiError, explainVocabulary, getReader, getVocabularyLookup, retryVocabularyGeneration, retryVocabularySave } from '../api'
+import { hasUnsyncedChanges, readStoredProgress, writeStoredProgress } from '../readingProgress'
+import { readingPositionSync } from '../readingPositionSync'
+import { rangeFromTextOffsets, selectionAnchor } from '../selectionAnchor'
+import { positionSelectionAction, vocabularyPresentation } from '../selectionPosition'
+import type { BookDetail, Chapter, ReaderData, ReadingIntent, ReadingPosition, TextSelectionAnchor, VocabularyLookup } from '../types'
+import { VocabularyPanel } from './VocabularyPanel'
+import { createVocabularyRequestGate } from '../vocabularyRequestGate'
+
+const PdfPreview = lazy(() => import('./PdfPreview'))
+
+type Theme = 'light' | 'warm' | 'dark'
+type SaveState = 'Saved' | 'Saving' | 'Couldn’t sync' | 'Progress conflict'
+type VocabularyPresentation = ReturnType<typeof vocabularyPresentation>
+type LayoutAnchor = { paragraphId: string; startOffset: number; endOffset: number; viewportTop: number }
+
+interface ReaderProps {
+  book: BookDetail
+  chapter: Chapter
+  intent: ReadingIntent
+  resumePosition?: ReadingPosition
+  onBack: () => void
+  onReview: () => void
+  onUseServerPosition: (position: ReadingPosition) => void
+  onOpenVocabulary: (position?: ReadingPosition) => void
+}
+
+export function Reader({ book, chapter, intent, resumePosition, onBack, onReview, onUseServerPosition, onOpenVocabulary }: ReaderProps) {
+  const [data, setData] = useState<ReaderData | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem('margin:font-size') ?? 20))
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('margin:theme') as Theme | null) ?? 'warm')
+  const [saveState, setSaveState] = useState<SaveState>('Saved')
+  const [previewPage, setPreviewPage] = useState<number | null>(null)
+  const [conflict, setConflict] = useState<ReadingPosition | undefined>()
+  const [selection, setSelection] = useState<TextSelectionAnchor>()
+  const [selectionActionPosition, setSelectionActionPosition] = useState<{ left: number; top: number; placement: 'above' | 'below' }>()
+  const [selectionMessage, setSelectionMessage] = useState('')
+  const [panelSelection, setPanelSelection] = useState<TextSelectionAnchor>()
+  const [vocabularyLookup, setVocabularyLookup] = useState<VocabularyLookup>()
+  const [vocabularyLoading, setVocabularyLoading] = useState(false)
+  const [vocabularyError, setVocabularyError] = useState('')
+  const [vocabularyErrorCode, setVocabularyErrorCode] = useState<string>()
+  const [vocabularyErrorSource, setVocabularyErrorSource] = useState<{ sentence?: string; page?: number }>()
+  const [vocabularyMode, setVocabularyMode] = useState<VocabularyPresentation>(() => vocabularyPresentation(window.innerWidth))
+  const articleRef = useRef<HTMLElement>(null)
+  const selectionActionRef = useRef<HTMLButtonElement>(null)
+  const serverPosition = useRef<ReadingPosition | undefined>(undefined)
+  const draftPosition = useRef<ReadingPosition | undefined>(undefined)
+  const conflictPosition = useRef<ReadingPosition | undefined>(undefined)
+  const saveInFlight = useRef(false)
+  const saveTimer = useRef<number | undefined>(undefined)
+  const progressSuppressed = useRef(true)
+  const previewOpen = useRef(false)
+  const vocabularyOpen = useRef(false)
+  const vocabularyModeRef = useRef<VocabularyPresentation>(vocabularyMode)
+  const vocabularyBlocksProgress = useRef(false)
+  const pendingLayoutAnchor = useRef<LayoutAnchor | undefined>(undefined)
+  const vocabularyRequest = useRef(createVocabularyRequestGate())
+  vocabularyModeRef.current = vocabularyMode
+  vocabularyBlocksProgress.current = Boolean(panelSelection && vocabularyMode !== 'side')
+
+  const captureLayoutAnchor = (paragraphId: string, offset: number, fallbackEnd?: number): LayoutAnchor | undefined => {
+    const paragraph = document.querySelector<HTMLElement>(`p[data-paragraph-id="${paragraphId}"]`)
+    const length = paragraph?.textContent?.length ?? 0
+    if (!paragraph || length === 0) return undefined
+    const startOffset = Math.min(Math.max(0, offset), Math.max(0, length - 1))
+    const endOffset = Math.min(length, Math.max(startOffset + 1, fallbackEnd ?? startOffset + 1))
+    const range = rangeFromTextOffsets(paragraph, startOffset, endOffset)
+    if (!range) return undefined
+    return { paragraphId, startOffset, endOffset, viewportTop: range.getBoundingClientRect().top }
+  }
+
+  const restoreLayoutAnchor = (anchor: LayoutAnchor) => {
+    const paragraph = document.querySelector<HTMLElement>(`p[data-paragraph-id="${anchor.paragraphId}"]`)
+    const range = paragraph ? rangeFromTextOffsets(paragraph, anchor.startOffset, anchor.endOffset) : null
+    if (!range) return
+    const delta = range.getBoundingClientRect().top - anchor.viewportTop
+    if (Math.abs(delta) < .5) return
+    const previousBehavior = document.documentElement.style.scrollBehavior
+    document.documentElement.style.scrollBehavior = 'auto'
+    window.scrollTo({ top: Math.max(0, window.scrollY + delta) })
+    document.documentElement.style.scrollBehavior = previousBehavior
+  }
+
+  const captureCurrentReadingAnchor = () => {
+    if (!data) return undefined
+    const candidates = data.paragraphs.map(paragraph => ({ paragraph, element: document.getElementById(`paragraph-${paragraph.id}`) })).filter(item => item.element)
+    const visible = candidates.find(item => item.element!.getBoundingClientRect().bottom > 120) ?? candidates.at(-1)
+    if (!visible) return undefined
+    const rect = visible.element!.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (120 - rect.top) / Math.max(rect.height, 1)))
+    return captureLayoutAnchor(visible.paragraph.id, Math.floor(visible.paragraph.text.length * ratio))
+  }
+
+  useLayoutEffect(() => {
+    const anchor = pendingLayoutAnchor.current
+    if (!anchor) return
+    pendingLayoutAnchor.current = undefined
+    let secondFrame = 0
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => {
+        restoreLayoutAnchor(anchor)
+        window.setTimeout(() => {
+          if (!previewOpen.current && !vocabularyBlocksProgress.current) progressSuppressed.current = false
+        }, 180)
+      })
+    })
+    return () => { cancelAnimationFrame(firstFrame); cancelAnimationFrame(secondFrame) }
+  }, [panelSelection, vocabularyMode])
+
+  useEffect(() => {
+    const updateVocabularyMode = () => {
+      const next = vocabularyPresentation(window.innerWidth)
+      if (next === vocabularyModeRef.current) return
+      if (panelSelection && (next === 'side' || vocabularyModeRef.current === 'side')) {
+        pendingLayoutAnchor.current = captureCurrentReadingAnchor()
+        progressSuppressed.current = true
+      }
+      vocabularyModeRef.current = next
+      setVocabularyMode(next)
+    }
+    window.addEventListener('resize', updateVocabularyMode)
+    window.visualViewport?.addEventListener('resize', updateVocabularyMode)
+    return () => {
+      window.removeEventListener('resize', updateVocabularyMode)
+      window.visualViewport?.removeEventListener('resize', updateVocabularyMode)
+    }
+  }, [data, panelSelection])
+
+  useLayoutEffect(() => {
+    if (!selection || !selectionActionRef.current) { setSelectionActionPosition(undefined); return }
+    const visual = window.visualViewport
+    const toolbarBottom = document.querySelector('.reader-header')?.getBoundingClientRect().bottom ?? 0
+    setSelectionActionPosition(positionSelectionAction(selection.rect,
+      selectionActionRef.current.getBoundingClientRect(),
+      { width: Math.min(visual?.width ?? window.innerWidth, window.innerWidth),
+        height: Math.min(visual?.height ?? window.innerHeight, window.innerHeight) }, toolbarBottom) ?? undefined)
+  }, [selection])
+
+  useEffect(() => {
+    let active = true
+    progressSuppressed.current = true
+    previewOpen.current = false
+    vocabularyOpen.current = false
+    setData(null); setLoadError(''); setSaveState('Saved'); setConflict(undefined)
+    void readingPositionSync.wait(book.id).then(() => getReader(book.id, chapter.id)).then(result => {
+      if (!active) return
+      const stored = readStoredProgress(book.id)
+      serverPosition.current = result.position
+      draftPosition.current = stored?.position
+      const selfAuthoredServer = readingPositionSync.recognizes(book.id, result.position)
+      const divergedServer = hasUnsyncedChanges(stored) && result.position && stored?.serverUpdatedAt !== result.position.updatedAt && !selfAuthoredServer ? result.position : undefined
+      readingPositionSync.observe(book.id, result.position)
+      const initialConflict = stored?.conflict ?? divergedServer
+      conflictPosition.current = initialConflict
+      setConflict(initialConflict)
+      if (initialConflict && stored) {
+        writeStoredProgress(book.id, { ...stored, conflict: initialConflict })
+        setSaveState('Progress conflict')
+      }
+      const requested = intent === 'continue' ? resumePosition : undefined
+      const validRequested = requested && result.paragraphs.some(paragraph => paragraph.id === requested.paragraphId && requested.textOffset <= paragraph.text.length)
+        ? requested : undefined
+      setData({ ...result, position: validRequested })
+      const opening = result.paragraphs[0]
+      if ((intent === 'start' || intent === 'chapter') && opening) {
+        queuePosition({ paragraphId: opening.id, readingOrder: opening.readingOrder, textOffset: 0, updatedAt: new Date().toISOString() })
+      }
+    }).catch(reason => { if (active) setLoadError(reason instanceof Error ? reason.message : 'Could not open this section.') })
+    return () => { active = false; window.clearTimeout(saveTimer.current) }
+  }, [book.id, chapter.id, intent, resumePosition?.paragraphId, resumePosition?.textOffset])
+
+  useEffect(() => {
+    if (!data) return
+    let releaseTimer: number | undefined
+    const frame = requestAnimationFrame(() => requestAnimationFrame(() => {
+      const position = data.position
+      if (position) {
+        const element = document.getElementById(`paragraph-${position.paragraphId}`)
+        if (element) {
+          const length = element.textContent?.length ?? 1
+          const rect = element.getBoundingClientRect()
+          const target = window.scrollY + rect.top + rect.height * position.textOffset / length - 110
+          const previousBehavior = document.documentElement.style.scrollBehavior
+          document.documentElement.style.scrollBehavior = 'auto'
+          window.scrollTo({ top: Math.max(0, target) })
+          document.documentElement.style.scrollBehavior = previousBehavior
+        }
+      } else window.scrollTo({ top: 0 })
+      releaseTimer = window.setTimeout(() => { if (!previewOpen.current && !vocabularyBlocksProgress.current) progressSuppressed.current = false }, 180)
+    }))
+    return () => { cancelAnimationFrame(frame); if (releaseTimer) window.clearTimeout(releaseTimer) }
+  }, [data])
+
+  const flushDraft = async () => {
+    if (saveInFlight.current || conflictPosition.current || !draftPosition.current) return
+    const saving = draftPosition.current
+    let flushNewerDraft = false
+    saveInFlight.current = true
+    setSaveState('Saving')
+    try {
+      const saved = await readingPositionSync.save(book.id, saving.paragraphId, saving.textOffset, serverPosition.current?.updatedAt)
+      serverPosition.current = saved
+      if (draftPosition.current === saving) {
+        draftPosition.current = saved
+        const stored = readStoredProgress(book.id)
+        const storageStillMatches = !stored || (stored.position.paragraphId === saving.paragraphId
+          && stored.position.textOffset === saving.textOffset && stored.position.updatedAt === saving.updatedAt)
+        if (storageStillMatches) writeStoredProgress(book.id, { position: saved, serverUpdatedAt: saved.updatedAt })
+        setSaveState('Saved')
+      } else flushNewerDraft = true
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409 && reason.current) {
+        conflictPosition.current = reason.current
+        setConflict(reason.current)
+        writeStoredProgress(book.id, { position: draftPosition.current ?? saving, serverUpdatedAt: serverPosition.current?.updatedAt, conflict: reason.current })
+        setSaveState('Progress conflict')
+      } else { setSaveState('Couldn’t sync'); flushNewerDraft = draftPosition.current !== saving }
+    } finally {
+      saveInFlight.current = false
+      if (!conflictPosition.current && flushNewerDraft) void flushDraft()
+    }
+  }
+
+  const queuePosition = (position: ReadingPosition) => {
+    draftPosition.current = position
+    writeStoredProgress(book.id, { position, serverUpdatedAt: serverPosition.current?.updatedAt, conflict: conflictPosition.current })
+    if (!conflictPosition.current) void flushDraft()
+  }
+
+  useEffect(() => {
+    if (!data) return
+    const onScroll = () => {
+      if (progressSuppressed.current || previewOpen.current || vocabularyBlocksProgress.current || conflictPosition.current) return
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = window.setTimeout(() => {
+        if (progressSuppressed.current || previewOpen.current || vocabularyBlocksProgress.current || conflictPosition.current) return
+        const candidates = data.paragraphs.map(paragraph => ({ paragraph, element: document.getElementById(`paragraph-${paragraph.id}`) })).filter(item => item.element)
+        const visible = candidates.find(item => item.element!.getBoundingClientRect().bottom > 120) ?? candidates.at(-1)
+        if (!visible) return
+        const rect = visible.element!.getBoundingClientRect()
+        const ratio = Math.max(0, Math.min(1, (120 - rect.top) / Math.max(rect.height, 1)))
+        queuePosition({
+          paragraphId: visible.paragraph.id,
+          readingOrder: visible.paragraph.readingOrder,
+          textOffset: Math.min(visible.paragraph.text.length, Math.floor(visible.paragraph.text.length * ratio)),
+          updatedAt: new Date().toISOString(),
+        })
+      }, 650)
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => { window.removeEventListener('scroll', onScroll); window.clearTimeout(saveTimer.current) }
+  }, [book.id, data])
+
+  useEffect(() => {
+    let settleTimer: number | undefined
+    let selecting = false
+    let lastPointerType = 'mouse'
+    const hideAction = () => { setSelection(undefined); setSelectionActionPosition(undefined) }
+    const captureSelection = () => {
+      if ((vocabularyOpen.current && vocabularyModeRef.current !== 'side') || !articleRef.current) return
+      const browserSelection = window.getSelection()
+      if (!browserSelection || browserSelection.rangeCount === 0 || browserSelection.isCollapsed) {
+        setSelection(undefined)
+        setSelectionMessage('')
+        return
+      }
+      const result = selectionAnchor(browserSelection.getRangeAt(0), articleRef.current)
+      setSelection(result.anchor)
+      setSelectionMessage(result.error ?? '')
+    }
+    const scheduleCapture = (delay?: number) => {
+      window.clearTimeout(settleTimer)
+      hideAction()
+      settleTimer = window.setTimeout(captureSelection, delay ?? (lastPointerType === 'touch' ? 280 : 90))
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (!articleRef.current?.contains(event.target as Node)) return
+      selecting = true; lastPointerType = event.pointerType || 'mouse'; window.clearTimeout(settleTimer); hideAction()
+    }
+    const onPointerEnd = () => {
+      if (!selecting) return
+      selecting = false; scheduleCapture()
+    }
+    const onSelectionChange = () => {
+      if (vocabularyOpen.current && vocabularyModeRef.current !== 'side') return
+      if (selecting) { window.clearTimeout(settleTimer); hideAction(); return }
+      scheduleCapture()
+    }
+    const onViewportChange = () => scheduleCapture(lastPointerType === 'touch' ? 220 : 80)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('pointerup', onPointerEnd, true)
+    document.addEventListener('pointercancel', onPointerEnd, true)
+    document.addEventListener('selectionchange', onSelectionChange)
+    window.addEventListener('scroll', onViewportChange, { passive: true })
+    window.addEventListener('resize', onViewportChange)
+    window.visualViewport?.addEventListener('resize', onViewportChange)
+    window.visualViewport?.addEventListener('scroll', onViewportChange)
+    return () => {
+      window.clearTimeout(settleTimer)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('pointerup', onPointerEnd, true)
+      document.removeEventListener('pointercancel', onPointerEnd, true)
+      document.removeEventListener('selectionchange', onSelectionChange)
+      window.removeEventListener('scroll', onViewportChange)
+      window.removeEventListener('resize', onViewportChange)
+      window.visualViewport?.removeEventListener('resize', onViewportChange)
+      window.visualViewport?.removeEventListener('scroll', onViewportChange)
+    }
+  }, [])
+
+  const keepLocalProgress = async () => {
+    const local = draftPosition.current
+    const remote = conflictPosition.current
+    if (!local || !remote) return
+    setSaveState('Saving')
+    try {
+      const saved = await readingPositionSync.resolve(book.id, local.paragraphId, local.textOffset, remote.updatedAt)
+      serverPosition.current = saved; draftPosition.current = saved; conflictPosition.current = undefined
+      writeStoredProgress(book.id, { position: saved, serverUpdatedAt: saved.updatedAt })
+      setConflict(undefined); setSaveState('Saved')
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409 && reason.current) {
+        conflictPosition.current = reason.current; setConflict(reason.current)
+        writeStoredProgress(book.id, { position: local, serverUpdatedAt: remote.updatedAt, conflict: reason.current })
+        setSaveState('Progress conflict')
+      } else setSaveState('Couldn’t sync')
+    }
+  }
+
+  const useServerProgress = () => {
+    const remote = conflictPosition.current
+    if (!remote) return
+    writeStoredProgress(book.id, { position: remote, serverUpdatedAt: remote.updatedAt })
+    readingPositionSync.adopt(book.id, remote)
+    serverPosition.current = remote; draftPosition.current = remote; conflictPosition.current = undefined
+    setConflict(undefined); setSaveState('Saved'); onUseServerPosition(remote)
+  }
+
+  const openPreview = (page: number) => {
+    progressSuppressed.current = true; previewOpen.current = true; setPreviewPage(page)
+  }
+  const closePreview = () => {
+    setPreviewPage(null); previewOpen.current = false
+    window.setTimeout(() => { if (!vocabularyBlocksProgress.current) progressSuppressed.current = false }, 180)
+  }
+
+  const runVocabularyRequest = async (operation: () => Promise<VocabularyLookup>) => {
+    const requestId = vocabularyRequest.current.begin()
+    setVocabularyLoading(true); setVocabularyError(''); setVocabularyErrorCode(undefined); setVocabularyErrorSource(undefined)
+    try {
+      const result = await operation()
+      if (vocabularyRequest.current.isCurrent(requestId) && vocabularyOpen.current) setVocabularyLookup(result)
+    } catch (reason) {
+      if (vocabularyRequest.current.isCurrent(requestId) && vocabularyOpen.current) {
+        setVocabularyError(reason instanceof Error ? reason.message : 'The explanation could not be requested.')
+        if (reason instanceof ApiError) {
+          setVocabularyErrorCode(reason.code)
+          setVocabularyErrorSource({ sentence: reason.sourceSentence, page: reason.sourcePage })
+        }
+      }
+    } finally {
+      if (vocabularyRequest.current.isCurrent(requestId) && vocabularyOpen.current) setVocabularyLoading(false)
+    }
+  }
+
+  const explainSelection = (captured = selection) => {
+    if (!captured || vocabularyLoading) return
+    const openingSidePanel = vocabularyModeRef.current === 'side' && !panelSelection
+    if (openingSidePanel) {
+      const anchor = captureLayoutAnchor(captured.paragraphId, captured.startOffset, captured.endOffset)
+      if (anchor) { pendingLayoutAnchor.current = anchor; progressSuppressed.current = true }
+    } else if (vocabularyModeRef.current !== 'side') progressSuppressed.current = true
+    vocabularyOpen.current = true
+    setPanelSelection(captured); setVocabularyLookup(undefined); setVocabularyError(''); setVocabularyErrorCode(undefined); setVocabularyErrorSource(undefined)
+    setSelection(undefined); setSelectionActionPosition(undefined)
+    window.getSelection()?.removeAllRanges()
+    void runVocabularyRequest(() => explainVocabulary(book.id, captured))
+  }
+
+  const closeVocabulary = () => {
+    const closingSidePanel = vocabularyModeRef.current === 'side'
+    if (closingSidePanel) {
+      pendingLayoutAnchor.current = captureCurrentReadingAnchor()
+      progressSuppressed.current = true
+    }
+    vocabularyRequest.current.invalidate()
+    setPanelSelection(undefined); setSelection(undefined); setVocabularyLookup(undefined); setVocabularyError(''); setVocabularyErrorCode(undefined); setVocabularyErrorSource(undefined); setVocabularyLoading(false)
+    vocabularyOpen.current = false
+    if (!closingSidePanel || !pendingLayoutAnchor.current)
+      window.setTimeout(() => { if (!previewOpen.current) progressSuppressed.current = false }, 180)
+  }
+
+  const retryGeneration = () => {
+    if (!panelSelection || vocabularyLoading) return
+    void runVocabularyRequest(() => vocabularyLookup?.lookupId
+      ? retryVocabularyGeneration(book.id, vocabularyLookup.lookupId)
+      : explainVocabulary(book.id, panelSelection))
+  }
+  const checkLookup = () => {
+    if (vocabularyLookup?.lookupId && !vocabularyLoading)
+      void runVocabularyRequest(() => getVocabularyLookup(book.id, vocabularyLookup.lookupId))
+  }
+  const retrySave = () => {
+    if (vocabularyLookup?.recoveryToken && !vocabularyLoading)
+      void runVocabularyRequest(() => retryVocabularySave(book.id, vocabularyLookup.recoveryToken!))
+  }
+
+  const visiblePosition = () => {
+    if (!data) return undefined
+    const candidates = data.paragraphs.map(paragraph => ({ paragraph, element: document.getElementById(`paragraph-${paragraph.id}`) })).filter(item => item.element)
+    const visible = candidates.find(item => item.element!.getBoundingClientRect().bottom > 120) ?? candidates.at(-1)
+    if (!visible) return undefined
+    const rect = visible.element!.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (120 - rect.top) / Math.max(rect.height, 1)))
+    return { paragraphId: visible.paragraph.id, readingOrder: visible.paragraph.readingOrder,
+      textOffset: Math.min(visible.paragraph.text.length, Math.floor(visible.paragraph.text.length * ratio)), updatedAt: new Date().toISOString() }
+  }
+  const openVocabularyNotes = () => {
+    const current = visiblePosition()
+    if (current && !progressSuppressed.current && !conflictPosition.current) queuePosition(current)
+    onOpenVocabulary(current ?? draftPosition.current)
+  }
+  const changeFont = (amount: number) => {
+    const value = Math.min(28, Math.max(16, fontSize + amount)); setFontSize(value); localStorage.setItem('margin:font-size', String(value))
+  }
+  const changeTheme = (value: Theme) => { setTheme(value); localStorage.setItem('margin:theme', value) }
+
+  if (!data) return <div className="center-state">{loadError || 'Preparing the page…'}</div>
+  return <div className={`reader-screen theme-${theme}${panelSelection && vocabularyMode === 'side' ? ' vocabulary-side-open' : ''}`}>
+    <header className="reader-header">
+      <button className="back" onClick={onBack}>← <span>Contents</span></button>
+      <div className="reader-title"><strong>{chapter.title}</strong><span>{book.title}</span></div>
+      <div className="reader-controls" aria-label="Reading display controls">
+        <button className="reader-notes" onClick={openVocabularyNotes}>Notes</button>
+        <button onClick={() => changeFont(-1)} aria-label="Decrease text size">A−</button><button onClick={() => changeFont(1)} aria-label="Increase text size">A+</button>
+        <label className="theme-control"><span className="sr-only">Color theme</span><select value={theme} onChange={event => changeTheme(event.target.value as Theme)}><option value="light">Light</option><option value="warm">Warm</option><option value="dark">Dark</option></select></label>
+      </div>
+    </header>
+    <main className="reading-column">
+      <div className="reading-heading"><p className="eyebrow">{chapter.kind === 'chapter' ? 'Adjustable extracted text' : chapter.kind.replace(/([A-Z])/g, ' $1')}</p><h1>{chapter.title}</h1><p>PDF pages {chapter.startPage}–{chapter.endPage} · Use page markers to check the original</p></div>
+      <article ref={articleRef} className="prose" style={{ '--reader-size': `${fontSize}px` } as React.CSSProperties}>
+        {data.paragraphs.map((paragraph, index) => <div className="paragraph-wrap" key={paragraph.id} id={`paragraph-${paragraph.id}`}>
+          <p data-paragraph-id={paragraph.id} data-page-number={paragraph.pageNumber}>{panelSelection?.paragraphId === paragraph.id
+            ? <>{paragraph.text.slice(0, panelSelection.startOffset)}<mark className="lookup-highlight">{paragraph.text.slice(panelSelection.startOffset, panelSelection.endOffset)}</mark>{paragraph.text.slice(panelSelection.endOffset)}</>
+            : paragraph.text}</p>{(index === 0 || paragraph.pageNumber !== data.paragraphs[index - 1].pageNumber) && <button className="page-reference" onClick={() => openPreview(paragraph.pageNumber)} aria-label={`Preview original PDF at page ${paragraph.pageNumber}`}>p. {paragraph.pageNumber} ↗</button>}
+        </div>)}
+      </article>
+      {chapter.kind === 'chapter' && !chapter.isFrontMatter && book.contentsOrigin !== 'continuous' && <div className="review-invitation"><p className="eyebrow">Understanding check</p><h2>Finished this section?</h2><p>Answer three short questions and summarise the key ideas in your own words.</p><button className="primary" onClick={onReview}>{book.contentsOrigin === 'appCreated' ? 'Review this section' : 'Review this chapter'}</button></div>}
+    </main>
+    {selection && (!panelSelection || vocabularyMode === 'side') && <button ref={selectionActionRef} className={`explain-selection explain-${selectionActionPosition?.placement ?? 'above'}`}
+      style={selectionActionPosition ? { left: selectionActionPosition.left, top: selectionActionPosition.top } : { visibility: 'hidden' }}
+      onPointerDown={event => event.preventDefault()} onClick={() => explainSelection(selection)}>
+      {selection.expandedFrom ? `Explain “${selection.selectedText}”` : 'Explain'}
+    </button>}
+    {selectionMessage && !selection && <div className="selection-message" role="status">{selectionMessage}</div>}
+    {conflict && <aside className="sync-conflict" role="alert"><strong>Your reading position has changed since this view was loaded.</strong><span>Your place on this device is still saved locally.</span><div><button className="text-button" onClick={useServerProgress}>Use saved progress</button><button className="primary" onClick={() => void keepLocalProgress()}>Keep this device’s place</button></div></aside>}
+    <div className={`save-state ${saveState === 'Couldn’t sync' || saveState === 'Progress conflict' ? 'save-error' : ''}`} aria-live="polite"><span />{saveState}</div>
+    {panelSelection && <VocabularyPanel selection={panelSelection} lookup={vocabularyLookup} loading={vocabularyLoading} requestError={vocabularyError}
+      requestErrorCode={vocabularyErrorCode} errorSource={vocabularyErrorSource}
+      onClose={closeVocabulary} onRetryGeneration={retryGeneration} onCheckStatus={checkLookup} onRetrySave={retrySave} onPreviewSource={openPreview} />}
+    {previewPage !== null && <Suspense fallback={null}><PdfPreview bookId={book.id} initialPage={previewPage} onClose={closePreview} /></Suspense>}
+  </div>
+}

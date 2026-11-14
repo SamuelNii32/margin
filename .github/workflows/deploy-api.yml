@@ -1,0 +1,46 @@
+name: REFERENCE ONLY - Azure API deployment disabled
+
+on:
+  workflow_dispatch:
+    inputs:
+      migrations_applied:
+        description: Confirm the reviewed idempotent migration script was backed up and applied first
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    # Margin's approved target is Render. Keep this permanently false while the
+    # Azure workflow remains in .github/workflows for historical reference.
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.400
+      - name: Restore tools and packages
+        run: |
+          dotnet tool restore
+          dotnet restore Margin.slnx
+      - name: Build and test
+        run: |
+          dotnet build Margin.slnx -c Release --no-restore
+          dotnet test Margin.slnx -c Release --no-build --no-restore --verbosity minimal
+      - name: Publish API
+        run: dotnet publish backend/Margin.Api/Margin.Api.csproj -c Release --no-restore -o artifacts/api
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_API_DEPLOY_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy API package
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_API_APP_NAME }}
+          package: artifacts/api

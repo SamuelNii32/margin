@@ -1,0 +1,82 @@
+import type { BookDetail, Chapter, ReadingPosition } from './types'
+
+export interface StoredReadingProgress {
+  position: ReadingPosition
+  serverUpdatedAt?: string
+  conflict?: ReadingPosition
+}
+export interface LegacyStoredReadingProgress {
+  position: Omit<ReadingPosition, 'readingOrder'>
+  serverUpdatedAt?: string
+  conflict?: ReadingPosition
+}
+
+export interface ResumeTarget { chapter: Chapter; position: ReadingPosition; source: 'local' | 'server'; conflicted: boolean }
+
+const introductionTitle = /^(introduction|introductory note|preface|foreword|prologue)\b/i
+
+export function progressKey(bookId: string) { return `margin:position:${bookId}` }
+
+export function readStoredProgress(bookId: string): StoredReadingProgress | undefined {
+  try {
+    const raw = JSON.parse(localStorage.getItem(progressKey(bookId)) ?? '') as StoredReadingProgress | ReadingPosition
+    const progress = 'position' in raw ? raw : { position: raw }
+    return validPosition(progress.position) ? progress : undefined
+  } catch { return undefined }
+}
+
+export function readLegacyStoredProgress(bookId: string): LegacyStoredReadingProgress | undefined {
+  try {
+    const raw = JSON.parse(localStorage.getItem(progressKey(bookId)) ?? '') as Record<string, unknown>
+    const wrapped = raw && typeof raw === 'object' && 'position' in raw
+    const candidate = (wrapped ? raw.position : raw) as Record<string, unknown>
+    if (!candidate || Number.isInteger(candidate.readingOrder)) return undefined
+    if (typeof candidate.paragraphId !== 'string' || !Number.isInteger(candidate.textOffset) || Number(candidate.textOffset) < 0 || typeof candidate.updatedAt !== 'string' || Number.isNaN(Date.parse(candidate.updatedAt))) return undefined
+    return {
+      position: { paragraphId: candidate.paragraphId, textOffset: Number(candidate.textOffset), updatedAt: candidate.updatedAt },
+      serverUpdatedAt: typeof raw.serverUpdatedAt === 'string' ? raw.serverUpdatedAt : undefined,
+      conflict: raw.conflict as ReadingPosition | undefined,
+    }
+  } catch { return undefined }
+}
+
+export function writeStoredProgress(bookId: string, progress: StoredReadingProgress) {
+  localStorage.setItem(progressKey(bookId), JSON.stringify(progress))
+}
+
+export function findPositionChapter(book: BookDetail, position?: ReadingPosition) {
+  if (!position || !validPosition(position)) return undefined
+  return book.chapters.find(chapter => position.readingOrder >= chapter.startReadingOrder && position.readingOrder <= chapter.endReadingOrder)
+}
+
+export function startChapter(book: BookDetail) {
+  if (!book.hasCustomReadingMap) return book.chapters[0]
+  return book.chapters.find(chapter => chapter.kind === 'frontMatter' && introductionTitle.test(chapter.title.trim()))
+    ?? book.chapters.find(chapter => chapter.kind === 'chapter')
+    ?? book.chapters[0]
+}
+
+export function resumeTarget(book: BookDetail, stored = readStoredProgress(book.id)): ResumeTarget | undefined {
+  const localChapter = findPositionChapter(book, stored?.position)
+  const serverChapter = findPositionChapter(book, book.position)
+  const pendingLocal = hasUnsyncedChanges(stored)
+  const diverged = Boolean(pendingLocal && book.position && stored?.serverUpdatedAt !== book.position.updatedAt)
+  if (localChapter && (!serverChapter || stored?.conflict || pendingLocal || newer(stored!.position, book.position!))) {
+    return { chapter: localChapter, position: stored!.position, source: 'local', conflicted: Boolean(stored?.conflict || diverged) }
+  }
+  if (serverChapter && book.position) return { chapter: serverChapter, position: book.position, source: 'server', conflicted: false }
+  return undefined
+}
+
+export function hasUnsyncedChanges(stored?: StoredReadingProgress) {
+  return Boolean(stored && stored.position.updatedAt !== stored.serverUpdatedAt)
+}
+
+function validPosition(value: ReadingPosition | undefined): value is ReadingPosition {
+  return Boolean(value && typeof value.paragraphId === 'string' && Number.isInteger(value.readingOrder)
+    && Number.isInteger(value.textOffset) && value.textOffset >= 0 && !Number.isNaN(Date.parse(value.updatedAt)))
+}
+
+function newer(local: ReadingPosition, server: ReadingPosition) {
+  return Date.parse(local.updatedAt) > Date.parse(server.updatedAt)
+}

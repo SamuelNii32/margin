@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Margin responsive layout fixture</title>
+  <link rel="stylesheet" href="../../src/styles.css" />
+  <style>.fixture-screen[hidden]{display:none!important}</style>
+</head>
+<body>
+  <section class="fixture-screen" data-screen="signin">
+    <main class="shell auth-shell"><section class="auth-card"><p class="eyebrow">Margin</p><h1>Welcome back</h1><p>Sign in to open your private library.</p><form><label class="field"><span>Email</span><input value="reader@example.test" /></label><label class="field"><span>Password</span><input type="password" value="deterministic" /></label><button class="primary" type="button">Sign in</button></form></section></main>
+  </section>
+
+  <section class="fixture-screen" data-screen="library" hidden>
+    <div class="shell"><header class="site-header"><a class="brand">Margin<span>.</span></a><p>A quieter place to read and think.</p><button class="text-button">Sign out</button></header><main>
+      <section class="library-intro"><p class="eyebrow">Your library</p><h1>Read with room to think.</h1><p>Bring a selectable-text nonfiction PDF. Margin turns it into comfortable, page-linked reading without changing the author’s words.</p></section>
+      <form class="upload-card"><div><h2>Add a book</h2><p>PDF · up to 50 MB and 800 pages</p></div><label class="file-picker"><span>A deliberately long source filename for responsive testing.pdf</span></label><label class="field"><span>Title <small>optional</small></span><input value="A long but readable book title" /></label><button class="primary" type="button">Add book</button></form>
+      <section class="book-section"><div class="section-heading"><h2>My books</h2><span>2</span></div><div class="book-list"><article class="book-row"><div class="book-row-copy"><h3>A long title that needs to wrap naturally on a phone</h3><p><span>source-document-with-a-long-name.pdf</span><span> · 312 pages</span></p><span class="status status-ready">Ready to read</span></div><div class="book-row-actions"><button class="secondary-button">Resume</button></div></article><article class="book-row"><div class="book-row-copy"><h3>Short Essays</h3><p><span>essays.pdf</span><span> · 48 pages</span></p><span class="status status-processing">Extracting text</span></div></article></div></section>
+    </main></div>
+  </section>
+
+  <section class="fixture-screen" data-screen="contents" hidden>
+    <div class="shell overview-shell"><header class="sub-header overview-header"><button class="back">← <span>My books</span></button><span class="wordmark">Margin</span><span></span></header><main class="overview">
+      <section class="book-hero"><p class="eyebrow">Ready to read</p><h1>A long title that wraps without crowding the source controls</h1><div class="book-source"><span>source-document-with-a-long-name.pdf</span><button class="text-button">View original PDF</button></div><div class="reading-action"><button class="primary">Continue reading <span>→</span></button><small>Page 42 · Section two</small></div></section>
+      <section class="chapter-section"><div class="section-heading"><h2>Contents</h2><div class="contents-heading-actions"><button class="contents-edit">Edit contents</button><button class="text-button">More</button></div></div><div class="contents-confirmation"><div><p class="eyebrow">Choose how to read</p><h3>Review the chapters or start now</h3><p>Review chapters to check the detected structure before saving it, or read the full book without saving chapters.</p></div><div class="contents-choice-actions"><button class="primary">Review chapters</button><button class="secondary-button">Read full book</button><button class="text-button">Vocabulary notes</button></div></div><ol class="contents-list"><li class="contents-row"><button class="contents-title">A chapter title that is intentionally long enough to wrap</button><button class="source-page">p. 14</button></li><li class="contents-row"><button class="contents-title">Another chapter</button><button class="source-page">p. 39</button></li></ol></section>
+    </main></div>
+  </section>
+
+  <section class="fixture-screen" data-screen="reader" hidden>
+    <div class="reader-screen theme-warm"><header class="reader-header"><button class="back">← <span>Contents</span></button><div class="reader-title"><strong>A chapter title that is long</strong><span>The responsive fixture</span></div><div class="reader-controls"><button class="reader-notes">Notes</button><button>A−</button><button>A+</button><label class="theme-control"><select><option>Warm</option></select></label></div></header><main class="reading-column"><div class="reading-heading"><p class="eyebrow">Adjustable extracted text</p><h1>A chapter title that wraps naturally</h1><p>PDF pages 14–39 · Use page markers to check the original</p></div><article class="prose" style="--reader-size:22px"><div class="paragraph-wrap"><p>Long-form reading should stay comfortable at every width. This paragraph also includes an-unusually-long-unbroken-source-token-that-must-never-force-horizontal-scrolling.</p><button class="page-reference">p. 14 ↗</button></div><div class="paragraph-wrap"><p>Margin keeps generous line height while reducing side padding on smaller screens.</p></div></article><div class="review-invitation"><p class="eyebrow">Understanding check</p><h2>Finished this section?</h2><p>Answer three short questions and summarise the key ideas in your own words.</p><button class="primary">Review this chapter</button></div></main><button class="explain-selection" style="left:12px;top:180px">Explain “an exceptionally long selected expression that must wrap”</button><div class="save-state"><span></span>Saved</div></div>
+  </section>
+
+  <section class="fixture-screen" data-screen="vocabulary" hidden>
+    <div class="shell vocabulary-notes-screen"><header class="sub-header overview-header"><button class="back">← Back</button><span class="wordmark">Margin</span><span></span></header><main class="vocabulary-notes-page"><div class="notes-heading"><p class="eyebrow">The responsive fixture</p><div class="notes-title-row"><div><h1>Vocabulary notes</h1><p>Only expressions you explicitly asked Margin to explain appear here. Grouping follows the book’s current contents.</p></div><div class="practice-entry-actions"><button class="primary">Resume practice</button><button class="secondary-button">Start new practice</button></div></div></div><div class="notes-tools"><label>Search saved words<input value="" placeholder="Search words or phrases" /></label><label>Chapter or reading section<select><option>All</option></select></label><p class="notes-match-count"><strong>2</strong> matching saved words</p></div><section class="notes-group"><h2>Section two</h2><div class="note-list"><article class="vocabulary-note"><button class="note-toggle"><span class="note-word">deliberate practice</span><span class="note-meaning">focused work designed to improve a specific skill</span><span class="note-page">PDF p. 42</span><span class="note-toggle-label">Show details <span>⌄</span></span></button></article><article class="vocabulary-note"><button class="note-toggle"><span class="note-word">feedback loop</span><span class="note-meaning">information from a result used to adjust the next action</span><span class="note-page">PDF p. 45</span><span class="note-toggle-label">Show details <span>⌄</span></span></button></article></div></section></main></div>
+  </section>
+
+  <section class="fixture-screen" data-screen="practice" hidden>
+    <main class="practice-page"><div class="practice-topline"><button class="text-button practice-exit">← Exit practice</button><span>Written 2 of 10</span></div><div class="practice-progress"><span style="width:20%"></span></div><section class="practice-content"><form class="practice-question written-question"><p class="eyebrow">Use the meaning from your book</p><h1>deliberate practice</h1><blockquote>A long source sentence gives enough material to evaluate wrapping and comfortable reading at narrow widths.</blockquote><label>Explain its meaning in your own words.<textarea rows="4">A focused form of practice aimed at improving one part of a skill.</textarea></label><label>Write your own sentence using it.<textarea rows="4">She used deliberate practice to improve the difficult passage.</textarea></label><p class="draft-status">Draft saved on this device</p><div class="practice-actions"><button class="primary" type="button">Next word</button><button class="text-button" type="button">Skip this word</button></div></form></section></main>
+  </section>
+
+  <section class="fixture-screen" data-screen="review" hidden>
+    <main class="review-page"><header class="review-header"><button class="text-button">Exit review</button><div><p class="eyebrow">A chapter title that wraps</p><h1>Review this chapter</h1></div></header><section class="review-card"><p class="review-progress">Question 2 of 3</p><h2>How does the author connect feedback with improvement over time?</h2><textarea rows="7">The author argues that feedback gives a learner information they can use to adjust the next attempt.</textarea><div class="practice-actions"><button class="text-button">Exit review</button><button class="primary">Submit answer</button></div></section></main>
+  </section>
+
+  <section class="fixture-screen" data-screen="pdf" hidden>
+    <div class="pdf-modal"><header class="pdf-toolbar"><div><strong>Original PDF</strong><span>Source preview</span></div><div class="pdf-pagination"><button>← <span>Previous</span></button><form><span>Page</span><input value="42" /><span>of 312</span></form><button><span>Next</span> →</button></div><button class="pdf-close">Close ×</button></header><div class="pdf-stage"><p class="pdf-scroll-hint">Scroll to explore this page · Previous and Next change pages</p><div class="react-pdf__Document"><div class="react-pdf__Page" style="width:760px;height:1100px;background:#fff;color:#263229;padding:48px"><h1>Original source page</h1><p style="font:18px/1.6 Georgia,serif">Deterministic preview content for responsive layout verification.</p></div></div></div></div>
+  </section>
+  <script>
+    const requested = new URLSearchParams(location.search).get('screen') || 'library'
+    document.querySelectorAll('.fixture-screen').forEach(node => { node.hidden = node.dataset.screen !== requested })
+  </script>
+</body>
+</html>

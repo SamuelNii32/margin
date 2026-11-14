@@ -1,0 +1,61 @@
+using Margin.Api.Ai;
+using Margin.Api.Data;
+using Margin.Api.Identity;
+using Microsoft.EntityFrameworkCore;
+
+namespace Margin.Api.ChapterReviews;
+
+public static class ChapterReviewEndpoints
+{
+    public static IEndpointRouteBuilder MapChapterReviewEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        var group = endpoints.MapGroup("/api/books/{bookId:guid}/chapters/{chapterId:guid}/review");
+        group.MapPost("/start", Start);
+        group.MapGet("/{reviewId:guid}", Get);
+        group.MapPost("/{reviewId:guid}/retry", Retry);
+        group.MapPut("/{reviewId:guid}/questions/{questionId:guid}/draft", DraftQuestion);
+        group.MapPost("/{reviewId:guid}/questions/{questionId:guid}/submit", SubmitQuestion);
+        group.MapPut("/{reviewId:guid}/summary/draft", DraftSummary);
+        group.MapPost("/{reviewId:guid}/summary/submit", SubmitSummary);
+        group.MapPost("/{reviewId:guid}/continue-anyway", ContinueAnyway);
+        return endpoints;
+    }
+
+    private static async Task<IResult> Start(Guid bookId, Guid chapterId, StartChapterReviewRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    {
+        try { return ToResult(await service.StartAsync(user.UserId, bookId, chapterId, request.RequestId, ct)); }
+        catch (ChapterReviewTooLargeException ex) { return Results.Json(new { code = "review_section_too_large", error = ex.Message }, statusCode: StatusCodes.Status413PayloadTooLarge); }
+    }
+
+    private static async Task<IResult> Get(Guid bookId, Guid chapterId, Guid reviewId, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+        => ToResult(await service.GetAsync(user.UserId, bookId, reviewId, ct));
+
+    private static async Task<IResult> Retry(Guid bookId, Guid chapterId, Guid reviewId, StartChapterReviewRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+        => ToResult(await service.RetryGenerationAsync(user.UserId, bookId, reviewId, request.RequestId, ct));
+
+    private static async Task<IResult> DraftQuestion(Guid bookId, Guid chapterId, Guid reviewId, Guid questionId, SaveReviewDraftRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+        => ToResult(await service.SaveQuestionDraftAsync(user.UserId, bookId, reviewId, questionId, request.Text, ct));
+
+    private static async Task<IResult> SubmitQuestion(Guid bookId, Guid chapterId, Guid reviewId, Guid questionId, SubmitReviewAnswerRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    {
+        try { return ToResult(await service.SubmitQuestionAsync(user.UserId, bookId, reviewId, questionId, request, ct)); }
+        catch (AiProviderException ex) { return AiFailure(ex); }
+    }
+
+    private static async Task<IResult> DraftSummary(Guid bookId, Guid chapterId, Guid reviewId, SaveReviewDraftRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+        => ToResult(await service.SaveSummaryDraftAsync(user.UserId, bookId, reviewId, request.Text, ct));
+
+    private static async Task<IResult> SubmitSummary(Guid bookId, Guid chapterId, Guid reviewId, SubmitReviewAnswerRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    {
+        try { return ToResult(await service.SubmitSummaryAsync(user.UserId, bookId, reviewId, request, ct)); }
+        catch (AiProviderException ex) { return AiFailure(ex); }
+    }
+
+    private static async Task<IResult> ContinueAnyway(Guid bookId, Guid chapterId, Guid reviewId, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+        => ToResult(await service.ContinueAnywayAsync(user.UserId, bookId, reviewId, ct));
+
+    private static IResult ToResult<T>(T? value) where T : class => value is null ? Results.NotFound() : Results.Ok(value);
+    private static IResult AiFailure(AiProviderException exception) => Results.Json(
+        new { code = exception.Code, error = exception.Message },
+        statusCode: exception.Code == "ai_daily_cap_reached" ? StatusCodes.Status429TooManyRequests : StatusCodes.Status503ServiceUnavailable);
+}

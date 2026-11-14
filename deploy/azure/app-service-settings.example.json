@@ -1,0 +1,16 @@
+{
+  "ASPNETCORE_ENVIRONMENT": "Production",
+  "ConnectionStrings__Margin": "<hosted-postgres-connection-string>",
+  "Database__ApplyMigrationsOnStartup": "false",
+  "DataProtection__KeysPath": "/home/data-protection-keys",
+  "SupabaseAuth__Issuer": "https://<project-ref>.supabase.co/auth/v1",
+  "SupabaseAuth__Audience": "authenticated",
+  "SupabaseAuth__OpenIdConfigurationUrl": "https://<project-ref>.supabase.co/auth/v1/.well-known/openid-configuration",
+  "SupabaseAuth__AllowedUserId": "<single-owner-user-uuid>",
+  "DocumentStorage__Provider": "Supabase",
+  "SupabaseStorage__Url": "https://<project-ref>.supabase.co",
+  "SupabaseStorage__Bucket": "private-pdfs",
+  "SupabaseStorage__ServiceRoleKey": "<server-only-service-role-key>",
+  "Cors__Origins__0": "https://<static-web-app-host>",
+  "AllowedHosts": "<api-app-host>"
+}

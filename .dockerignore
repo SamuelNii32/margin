@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!global.json
+!Directory.Packages.props
+!Margin.slnx
+!backend/
+!backend/**
+
+backend/**/bin/
+backend/**/obj/
+backend/**/artifacts/
+backend/Margin.Api/App_Data/
+**/.env
+**/.env.*
+**/*.user
+**/*.suo

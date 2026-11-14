@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Margin Milestone 1 layout fixture</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div class="reader-screen theme-warm">
+      <header class="reader-header">
+        <button class="back">← <span>Chapters</span></button>
+        <div class="reader-title"><strong>A structurally generic chapter</strong><span>Synthetic layout fixture</span></div>
+        <div class="reader-controls"><button>A−</button><button>A+</button><select><option>Warm</option></select></div>
+      </header>
+      <main class="reading-column">
+        <div class="reading-heading"><p class="eyebrow">Adjustable extracted text</p><h1>A heading with an intentionally long unbroken source token</h1></div>
+        <article class="prose" style="--reader-size: 24px">
+          <div class="paragraph-wrap"><p>This synthetic paragraph checks ordinary book typography and a long source string: https://example.test/an-intentionally-long-path-without-natural-breaking-points/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz.</p><button class="page-reference">p. 12 ↗</button></div>
+          <div class="paragraph-wrap"><p>Additional text makes the fixture tall enough to verify that normal reader scrolling remains vertical and that source markers stay inside the responsive layout.</p></div>
+        </article>
+        <button id="open-preview" class="secondary-button">Open source preview</button>
+      </main>
+    </div>
+    <div id="preview" class="pdf-modal" role="dialog" aria-modal="true" hidden>
+      <header class="pdf-toolbar">
+        <div><strong>Original PDF</strong><span>Source preview</span></div>
+        <div class="pdf-pagination"><button id="previous">← <span>Previous</span></button><form><span>Page</span><input value="12" aria-label="PDF page" /><span>of 40</span></form><button id="next"><span>Next</span> →</button></div>
+        <button id="close-preview" class="pdf-close">Close ×</button>
+      </header>
+      <div id="pdf-stage" class="pdf-stage" tabindex="0"><p class="pdf-scroll-hint">Scroll to explore this page · Previous and Next change pages</p><div class="react-pdf__Document"><div class="react-pdf__Page" style="width:min(760px, calc(100vw - 32px));height:1400px;background:white;color:#222;padding:30px">Synthetic full PDF page</div></div></div>
+    </div>
+    <script>
+      const preview = document.getElementById('preview')
+      document.getElementById('open-preview').addEventListener('click', () => { preview.hidden = false })
+      document.getElementById('close-preview').addEventListener('click', () => { preview.hidden = true })
+      window.fixtureMetrics = () => ({
+        viewportWidth: document.documentElement.clientWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        stageClientHeight: document.getElementById('pdf-stage').clientHeight,
+        stageScrollHeight: document.getElementById('pdf-stage').scrollHeight,
+        stageScrollTop: document.getElementById('pdf-stage').scrollTop,
+      })
+    </script>
+  </body>
+</html>

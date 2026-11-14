@@ -1,0 +1,55 @@
+# Build and dependency output
+**/bin/
+**/obj/
+**/node_modules/
+**/dist/
+**/TestResults/
+**/coverage/
+*.tsbuildinfo
+
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.pfx
+*.p12
+*.key
+appsettings.*.local.json
+
+# Uploaded/private documents and local application state
+*.pdf
+backend/Margin.Api/App_Data/
+**/data-protection-keys/
+**/DataProtection-Keys/
+
+# Database exports and backups
+*.dump
+*.backup
+*.bak
+*.sql.gz
+*.tar.gz
+
+# Logs, temporary files, screenshots, and generated artifacts
+*.log
+*.tmp
+*.temp
+tmp/
+**/tmp/
+artifacts/
+**/artifacts/
+.tmp/
+/*.png
+CHAPTER_READER_INVESTIGATION.txt
+/BUILD_PROGRESS.md
+/UI_AUDIT.md
+
+# IDE and OS files
+*.user
+*.suo
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
