@@ -7,13 +7,13 @@ Scope: configuration and local verification only. No Render resource, credential
 
 Margin is configured for the approved Render topology and is **locally artifact-ready, not hosted-verified**. The production Docker image builds and starts as a non-root user, binds `0.0.0.0:$PORT`, and returns 200 from `/api/health`. The frontend production build passes. Data Protection uses the mounted persistent path `/app/data-protection-keys`. Automatic Render deploys are off and Azure reference workflows are hard-disabled.
 
-The immediate blocker is source control: this repository has **no commits, no Git remote, and has not been pushed to GitHub**. Render cannot create the Blueprint until a private GitHub repository contains this configuration.
+The source-control gate is satisfied: the configuration is committed on `main` and pushed to the private GitHub repository. Render must still be given repository access before it can read the Blueprint.
 
 ## Approved resources and cost
 
 | Resource | Configuration | Monthly base cost |
 |---|---|---:|
-| Render API web service | Docker, `0.5c-512mb`, one instance, Ohio | US$7.00 |
+| Render API web service | Docker, `0.5c-512mb`, one instance, Oregon | US$7.00 |
 | Render persistent disk | 1 GB at `/app/data-protection-keys` | US$0.25 |
 | Render static site | Free global CDN | US$0.00 |
 | Render Hobby workspace | Individual workspace | US$0.00 |
@@ -39,7 +39,7 @@ The root `render.yaml` defines both services. Render's Blueprint should be creat
 ### API
 
 - Service: `margin-api`, Docker runtime, one `0.5c-512mb` instance.
-- Proposed region: `ohio`, the closest currently listed Render region to Toronto. Render regions cannot be changed after creation. Confirm the Supabase project region/latency before applying the Blueprint.
+- Proposed region: `oregon`, aligned with the existing Supabase PostgreSQL region `us-west-2` (Oregon) to avoid unnecessary cross-region database traffic. Render regions cannot be changed after service creation.
 - Build: root `Dockerfile`, context `.`. It uses supported Microsoft `.NET 10` SDK and ASP.NET runtime images and publishes only the API into the final image.
 - Start: Docker `CMD` runs `dotnet Margin.Api.dll --urls http://0.0.0.0:${PORT:-10000}`.
 - Health check: `GET /api/health`; Render treats 2xx/3xx within five seconds as healthy.
@@ -99,8 +99,8 @@ Review `Ai__DailyCallLimit=100` against the intended spending budget before the 
 
 ## Source-control and Azure safeguards
 
-- Current Git state: initialized repository, branch `master`, **zero commits**, **no remotes**.
-- Required before Render: create a private GitHub repository, make a reviewed initial commit, rename/select the intended default branch if desired, add the GitHub remote, and push it.
+- Current Git state: reviewed source committed on `main`, with the private GitHub repository configured as `origin` and pushed.
+- Before Render: grant Render access only to the private repository and review the selected `main` commit before applying the Blueprint.
 - `.env.local`, user secrets, `App_Data`, build output, and `.tmp` remain ignored. `.dockerignore` also excludes all environment files and local documents from the Docker context.
 - Azure Bicep and settings files remain under `deploy/azure/` for reference.
 - Both Azure GitHub workflows are renamed `REFERENCE ONLY` and their only deploy job has `if: ${{ false }}`. Even a manual dispatch is skipped.
@@ -184,6 +184,6 @@ Before moving local books or enabling normal paid AI use, record actual results 
 
 ## Missing setup and exact next action
 
-Still missing: a private GitHub remote/push, confirmation that Ohio is appropriate relative to Supabase, Render workspace/repository access, all `sync: false` values, Blueprint API/dashboard validation, hosted database backup/migration, and the hosted acceptance matrix.
+Still missing: Render workspace/repository access, all `sync: false` values, Blueprint API/dashboard validation, hosted database backup/migration, and the hosted acceptance matrix.
 
-There is no valid Render dashboard action until the repository is pushed. After that, the exact dashboard action is: **Render Dashboard → New → Blueprint → connect the private GitHub repository → select the branch containing root `render.yaml` → review the US$7.25/month plan and enter the prompted values, but do not click Apply until the database backup and migration artifact are ready.**
+The next dashboard action, when deployment is authorized, is: **Render Dashboard → New → Blueprint → connect the private GitHub repository → select `main` containing root `render.yaml` → review the US$7.25/month plan and enter the prompted values, but do not click Apply until the database backup and migration artifact are ready.**

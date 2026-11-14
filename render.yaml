@@ -3,7 +3,7 @@ services:
     name: margin-api
     runtime: docker
     plan: 0.5c-512mb
-    region: ohio
+    region: oregon
     numInstances: 1
     dockerfilePath: ./Dockerfile
     dockerContext: .
