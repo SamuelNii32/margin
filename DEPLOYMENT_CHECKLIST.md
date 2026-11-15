@@ -1,11 +1,11 @@
 # Margin private deployment checklist — Render
 
-Audit date: 14 November 2026  
-Scope: configuration and local verification only. No Render resource, credential, hosted database, Storage object, AI call, or real book was changed.
+Audit date: 15 November 2026
+Scope: configuration, local verification, and the explicitly authorized Supabase schema migration. No Render resource was provisioned or deployed; no credential, Storage object, AI call, or real book was changed.
 
 ## Release verdict
 
-Margin is configured for the approved Render topology and is **locally artifact-ready, not hosted-verified**. The production Docker image builds and starts as a non-root user, binds `0.0.0.0:$PORT`, and returns 200 from `/api/health`. The frontend production build passes. Data Protection uses the mounted persistent path `/app/data-protection-keys`. Automatic Render deploys are off and Azure reference workflows are hard-disabled.
+Margin is configured for the approved Render topology and is **artifact-ready with the hosted database schema verified, but the hosted application is not yet verified**. The production Docker image builds and starts as a non-root user, binds `0.0.0.0:$PORT`, and returns 200 from `/api/health`. The frontend production build passes. Data Protection uses the mounted persistent path `/app/data-protection-keys`. Automatic Render deploys are off and Azure reference workflows are hard-disabled.
 
 The source-control gate is satisfied: the configuration is committed on `main` and pushed to the private GitHub repository. Render must still be given repository access before it can read the Blueprint.
 
@@ -132,6 +132,8 @@ This supports the approved 512 MB instance without an upgrade. It is a high-page
 
 Render does not own the database. Keep migrations explicit and separate from deployment.
 
+Completed 15 November 2026: a pre-migration hosted Supabase backup was created and verified, the final three migrations were applied, all fourteen EF migration IDs were verified in order through `20261109170000_AddWrittenPracticeBatchReview`, and the migration helper confirmed that Supabase-managed schemas were not targeted. The earlier `42601` failure was caused by a missing terminator in the raw SQL of `20261108035703_GateNeedsRevisitProgression`; the corrected migration was executed successfully against isolated PostgreSQL before the hosted retry. Preserve the verified backup through the deployment acceptance window.
+
 1. Freeze the reviewed commit and run `deploy/Build-Release.ps1`. Retain its idempotent `margin-migrations.sql` and checksums.
 2. Before touching Supabase PostgreSQL, create an off-device custom-format backup:
 
@@ -184,6 +186,6 @@ Before moving local books or enabling normal paid AI use, record actual results 
 
 ## Missing setup and exact next action
 
-Still missing: Render workspace/repository access, all `sync: false` values, Blueprint API/dashboard validation, hosted database backup/migration, and the hosted acceptance matrix.
+Still missing: Render workspace/repository access, all `sync: false` values, Blueprint API/dashboard validation, and the hosted acceptance matrix. The hosted database backup and migration gate is complete.
 
-The next dashboard action, when deployment is authorized, is: **Render Dashboard → New → Blueprint → connect the private GitHub repository → select `main` containing root `render.yaml` → review the US$7.25/month plan and enter the prompted values, but do not click Apply until the database backup and migration artifact are ready.**
+The next dashboard action, only when deployment is authorized, is: **Render Dashboard → New → Blueprint → connect the private GitHub repository → select `main` containing root `render.yaml` → review the US$7.25/month plan and enter the prompted values.** Do not click Apply during this source-control step.

@@ -17,7 +17,7 @@ public partial class GateNeedsRevisitProgression : Migration
 
         // Reviews written by earlier builds could only be marked NeedsRevisit
         // after the continue action, so preserve their existing unlock state.
-        migrationBuilder.Sql("UPDATE \"ChapterReviews\" SET \"ProgressionGranted\" = TRUE WHERE \"Status\" = 'NeedsRevisit'");
+        migrationBuilder.Sql("UPDATE \"ChapterReviews\" SET \"ProgressionGranted\" = TRUE WHERE \"Status\" = 'NeedsRevisit';");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
