@@ -35,15 +35,9 @@ services:
       - key: Ai__DailyCallLimit
         value: '100'
       - key: AllowedHosts
-        fromService:
-          type: web
-          name: margin-api
-          property: host
+        value: margin-api-mmvc.onrender.com
       - key: Cors__Origins__0
-        fromService:
-          type: web
-          name: margin-web
-          property: host
+        value: https://margin-web-kbuh.onrender.com
       - key: ConnectionStrings__Margin
         sync: false
       - key: SupabaseAuth__Issuer
