@@ -52,10 +52,10 @@ Render terminates public TLS and forwards HTTP to the bound container port. The 
 ### Frontend
 
 - Service: `margin-web`, free Render static site.
-- Build: `cd frontend && npm ci && npm run test && VITE_API_BASE_URL="https://${RENDER_API_HOST}" npm run build`.
+- Build: `cd frontend && npm ci && npm run test && npm run build`.
 - Publish path: `frontend/dist`.
 - Authentication: `VITE_AUTH_REQUIRED=true`.
-- API routing: `RENDER_API_HOST` comes from the API service's Render hostname; only the derived HTTPS origin is embedded in the bundle. The bearer token remains in headers, including PDF.js initial and range requests.
+- API routing: `VITE_API_BASE_URL=https://margin-api-mmvc.onrender.com` is an explicit public build-time value. Do not use `fromService.property: host` here: Render documents that property as the private-network hostname. The bearer token remains in headers, including PDF.js initial and range requests.
 - SPA routing: `/*` rewrites to `/index.html`; real asset paths remain files.
 - Security headers: nosniff, strict-origin referrer policy, disabled camera/microphone/geolocation, and frame denial.
 - Deploys: `autoDeployTrigger: off`.
@@ -95,7 +95,7 @@ Review `Ai__DailyCallLimit=100` against the intended spending budget before the 
 | `VITE_SUPABASE_URL` | public browser configuration | Supabase project URL |
 | `VITE_SUPABASE_ANON_KEY` | public/publishable browser key | Supabase publishable/anon key; never the service-role key |
 
-`NODE_VERSION`, `VITE_AUTH_REQUIRED`, and `RENDER_API_HOST` are fixed or wired by the Blueprint. Changing a `VITE_*` value requires rebuilding the static site.
+`NODE_VERSION`, `VITE_AUTH_REQUIRED`, and `VITE_API_BASE_URL` are fixed by the Blueprint. Changing a `VITE_*` value requires rebuilding the static site.
 
 ## Source-control and Azure safeguards
 

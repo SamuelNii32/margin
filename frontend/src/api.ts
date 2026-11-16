@@ -3,7 +3,7 @@ import { normalizeBookStatus } from './bookStatus'
 import { getAuthorizationHeaders, refreshSessionAfterUnauthorized } from './auth'
 import { authenticatedFetch } from './authenticatedFetch'
 
-const apiBase = import.meta.env?.VITE_API_BASE_URL ?? ''
+const apiBase = (import.meta.env?.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await authenticatedFetch(`${apiBase}${path}`, init, {

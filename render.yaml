@@ -67,18 +67,15 @@ services:
     name: margin-web
     runtime: static
     autoDeployTrigger: off
-    buildCommand: cd frontend && npm ci && npm run test && VITE_API_BASE_URL="https://${RENDER_API_HOST}" npm run build
+    buildCommand: cd frontend && npm ci && npm run test && npm run build
     staticPublishPath: ./frontend/dist
     envVars:
       - key: NODE_VERSION
         value: 22.15.0
       - key: VITE_AUTH_REQUIRED
         value: 'true'
-      - key: RENDER_API_HOST
-        fromService:
-          type: web
-          name: margin-api
-          property: host
+      - key: VITE_API_BASE_URL
+        value: https://margin-api-mmvc.onrender.com
       - key: VITE_SUPABASE_URL
         sync: false
       - key: VITE_SUPABASE_ANON_KEY
