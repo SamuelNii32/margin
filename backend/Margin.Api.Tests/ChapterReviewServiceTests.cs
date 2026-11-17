@@ -154,11 +154,13 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("ai_provider_error", "review_provider_http_error", "none")]
-    [InlineData("ai_timeout", "review_provider_timeout", "none")]
-    [InlineData("ai_malformed_output", "review_invalid_output", "provider_envelope_missing_content")]
+    [InlineData("ai_provider_error", "review_provider_http_error", "none", "rejected the request")]
+    [InlineData("ai_timeout", "review_provider_timeout", "none", "will not retry automatically")]
+    [InlineData("ai_malformed_output", "review_invalid_output", "provider_envelope_missing_content", "could not validate")]
+    [InlineData("ai_incomplete_output", "review_incomplete_output", "provider_incomplete_output", "stopped before completing the questions")]
+    [InlineData("ai_refused", "review_provider_refused", "provider_refusal", "declined this request")]
     public async Task Generation_failures_are_specific_cached_and_never_retried_automatically(
-        string providerCode, string expectedCode, string expectedValidationReason)
+        string providerCode, string expectedCode, string expectedValidationReason, string expectedMessage)
     {
         await using var db = new MarginDbContext(options);
         var ai = new FailingReviewAiClient(providerCode);
@@ -169,6 +171,7 @@ public sealed class ChapterReviewServiceTests : IDisposable
 
         Assert.Equal("failed", first!.GenerationStatus);
         Assert.Equal(expectedCode, first.GenerationFailureCode);
+        Assert.Contains(expectedMessage, first.GenerationFailure, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(first.Id, reopened!.Id);
         Assert.Equal(1, ai.Calls);
         Assert.DoesNotContain("provider rejected secret body", first.GenerationFailure ?? "", StringComparison.OrdinalIgnoreCase);
@@ -209,6 +212,11 @@ public sealed class ChapterReviewServiceTests : IDisposable
         var log = Assert.Single(logger.Messages, message => message.Contains("Chapter review generation failed", StringComparison.Ordinal));
         Assert.Contains($"validationReason={expectedReason}", log, StringComparison.Ordinal);
         Assert.DoesNotContain("SENSITIVE_GENERATED_TEXT", log, StringComparison.Ordinal);
+        if (scenario == "invalid_json")
+        {
+            Assert.Contains("jsonLineNumber=0", log, StringComparison.Ordinal);
+            Assert.Contains("jsonBytePosition=1", log, StringComparison.Ordinal);
+        }
         Assert.Equal(1, ai.Calls);
     }
 

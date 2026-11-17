@@ -27,7 +27,7 @@ test('reader only invites review for learning chapters and labels app-created se
 test('review generation requires exactly three grounded questions and full source coverage', () => {
   assert.match(service, /output\.Questions\.Count != 3/)
   assert.match(service, /Use every supplied paragraph as source coverage; never silently omit later text/)
-  assert.match(service, /x\.SourceParagraphIds\.Any\(id => !allowed\.Contains\(id\)\)/)
+  assert.match(service, /question\.SourceParagraphIds\.Any\(id => !allowed\.Contains\(id\)\)/)
 })
 
 test('oversized review responses offer section splitting instead of generic retry', () => {
@@ -41,4 +41,11 @@ test('save recovery is distinct from AI generation retry', () => {
   assert.match(component, /It will not call the AI provider again/)
   assert.match(component, /Retry generation/)
   assert.match(component, /retryChapterReviewSave/)
+})
+
+test('failed generation remains cached until the learner explicitly retries', () => {
+  assert.match(component, /Retry generation will make a new AI request only when you choose it/)
+  assert.match(component, /retryChapterReview\(book\.id, chapter\.id, review\.id, crypto\.randomUUID\(\)\)/)
+  assert.match(service, /if \(existing is not null\)/)
+  assert.match(service, /return Map\(existing, paragraphs\)/)
 })

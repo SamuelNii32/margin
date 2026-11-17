@@ -96,8 +96,9 @@ public sealed class ChapterReviewService
         {
             var failure = GenerationFailure(ex);
             logger.LogWarning(
-                "Chapter review generation failed code={FailureCode} providerCode={ProviderCode} validationReason={ValidationReason}",
-                failure.Code, (ex as AiProviderException)?.Code ?? "none", GenerationValidationReason(ex));
+                "Chapter review generation failed code={FailureCode} providerCode={ProviderCode} validationReason={ValidationReason} jsonLineNumber={JsonLineNumber} jsonBytePosition={JsonBytePosition}",
+                failure.Code, (ex as AiProviderException)?.Code ?? "none", GenerationValidationReason(ex),
+                (ex as JsonException)?.LineNumber, (ex as JsonException)?.BytePositionInLine);
             await db.ChapterReviews.Where(x => x.Id == review.Id).ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.GenerationStatus, ChapterReviewGenerationStatus.Failed)
                 .SetProperty(x => x.GenerationFailureCode, failure.Code)
@@ -371,6 +372,8 @@ public sealed class ChapterReviewService
             "ai_not_configured" => ("review_not_configured", "Chapter review AI is not configured on this server."),
             "ai_daily_cap_reached" => ("review_daily_cap_reached", "The daily AI limit has been reached. Saved reading and drafts remain available; try again after the limit resets."),
             "ai_rate_limited" => ("review_provider_rate_limited", "The review provider is temporarily rate limiting requests. Margin will not retry automatically."),
+            "ai_incomplete_output" => ("review_incomplete_output", "The review provider stopped before completing the questions. Margin will not retry automatically."),
+            "ai_refused" => ("review_provider_refused", "The review provider declined this request. Margin will not retry automatically."),
             _ => ("review_provider_http_error", "The review provider rejected the request. Ask the server administrator to check the sanitized chapter-review log entry before trying again.")
         };
     }
@@ -379,6 +382,8 @@ public sealed class ChapterReviewService
         ReviewGenerationValidationException validation => validation.Reason,
         JsonException => "invalid_json",
         AiProviderException { Code: "ai_malformed_output" } => "provider_envelope_missing_content",
+        AiProviderException { Code: "ai_incomplete_output" } => "provider_incomplete_output",
+        AiProviderException { Code: "ai_refused" } => "provider_refusal",
         _ => "none"
     };
     private static ChapterReviewGenerationOutput ParseGeneration(string raw, HashSet<Guid> allowed)

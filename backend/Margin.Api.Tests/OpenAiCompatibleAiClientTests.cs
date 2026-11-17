@@ -21,7 +21,7 @@ public sealed class OpenAiCompatibleAiClientTests
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("""
-                    {"choices":[{"message":{"content":"{\"status\":\"explained\"}"}}],"usage":{"prompt_tokens":31,"completion_tokens":17,"total_tokens":48}}
+                    {"choices":[{"finish_reason":"stop","message":{"content":"{\"status\":\"explained\"}"}}],"usage":{"prompt_tokens":31,"completion_tokens":17,"total_tokens":48}}
                     """, Encoding.UTF8, "application/json")
             };
         });
@@ -92,6 +92,9 @@ public sealed class OpenAiCompatibleAiClientTests
 
         var schema = review.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal(new[] { "questions", "summaryPrompt", "summaryGuide" }, schema.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
+        Assert.True(schema.GetProperty("properties").TryGetProperty("summaryPrompt", out _));
+        Assert.True(schema.GetProperty("properties").TryGetProperty("summaryGuide", out _));
         var questions = schema.GetProperty("properties").GetProperty("questions");
         Assert.Equal(3, questions.GetProperty("minItems").GetInt32());
         Assert.Equal(3, questions.GetProperty("maxItems").GetInt32());
@@ -154,10 +157,118 @@ public sealed class OpenAiCompatibleAiClientTests
         Assert.DoesNotContain(ThrowingContent.SensitiveError, log, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Length_finish_reason_is_reported_as_incomplete_without_parsing_or_logging_partial_content()
+    {
+        const string partial = "{\"questions\":[{\"prompt\":\"SENSITIVE_PARTIAL_TEXT";
+        var (client, logger) = ClientFor(new
+        {
+            choices = new[] { new { finish_reason = "length", message = new { content = partial, refusal = (string?)null } } },
+            usage = new { prompt_tokens = 100, completion_tokens = 1350, total_tokens = 1450 }
+        });
+
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => client.CompleteStructuredAsync(
+            "chapter_review_generation", new { value = "synthetic" }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ai_incomplete_output", error.Code);
+        var log = Assert.Single(logger.Messages);
+        Assert.Contains("outcome=incomplete", log);
+        Assert.Contains("finishReason=length", log);
+        Assert.Contains($"contentLength={partial.Length}", log);
+        Assert.Contains("refusalPresent=False", log);
+        Assert.DoesNotContain(partial, log, StringComparison.Ordinal);
+        Assert.DoesNotContain("SENSITIVE_PARTIAL_TEXT", log, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Refusal_is_detected_without_logging_refusal_text()
+    {
+        const string refusal = "SENSITIVE_REFUSAL_TEXT";
+        var (client, logger) = ClientFor(new
+        {
+            choices = new[] { new { finish_reason = "stop", message = new { content = (string?)null, refusal } } }
+        });
+
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => client.CompleteStructuredAsync(
+            "chapter_review_generation", new { value = "synthetic" }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ai_refused", error.Code);
+        var log = Assert.Single(logger.Messages);
+        Assert.Contains("outcome=refused", log);
+        Assert.Contains("finishReason=stop", log);
+        Assert.Contains("refusalPresent=True", log);
+        Assert.DoesNotContain(refusal, log, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("array_content")]
+    [InlineData("unexpected_choices")]
+    public async Task Empty_content_and_unexpected_shapes_are_safely_reported_as_malformed(string scenario)
+    {
+        object response = scenario switch
+        {
+            "empty" => new { choices = (object)new[] { new { finish_reason = "stop", message = new { content = "", refusal = (string?)null } } } },
+            "array_content" => new { choices = (object)new[] { new { finish_reason = "stop", message = new { content = new[] { new { type = "text", text = "SENSITIVE_ARRAY_TEXT" } }, refusal = (string?)null } } } },
+            "unexpected_choices" => new { choices = (object)new { message = new { content = "SENSITIVE_SHAPE_TEXT" } } },
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+        };
+        var (client, logger) = ClientFor(response);
+
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => client.CompleteStructuredAsync(
+            "chapter_review_generation", new { value = "synthetic" }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ai_malformed_output", error.Code);
+        var log = Assert.Single(logger.Messages);
+        Assert.Contains("outcome=malformed", log);
+        Assert.DoesNotContain("SENSITIVE_", log, StringComparison.Ordinal);
+        if (scenario == "empty") Assert.Contains("contentLength=0", log);
+    }
+
+    [Fact]
+    public async Task Invalid_provider_envelope_logs_only_json_position()
+    {
+        const string invalidEnvelope = "{\"choices\":[SENSITIVE_PROVIDER_BODY";
+        var logger = new RecordingLogger<OpenAiCompatibleAiClient>();
+        var handler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(invalidEnvelope, Encoding.UTF8, "application/json")
+        }));
+        var client = CreateClient(handler, logger);
+
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => client.CompleteStructuredAsync(
+            "chapter_review_generation", new { value = "synthetic" }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ai_malformed_output", error.Code);
+        var log = Assert.Single(logger.Messages);
+        Assert.Contains("outcome=malformed_envelope", log);
+        Assert.Contains("jsonLineNumber=0", log);
+        Assert.Contains("jsonBytePosition=", log);
+        Assert.DoesNotContain("SENSITIVE_PROVIDER_BODY", log, StringComparison.Ordinal);
+    }
+
     private static HttpResponseMessage Success(string content) => new(HttpStatusCode.OK)
     {
-        Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }), Encoding.UTF8, "application/json")
+        Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = "stop", message = new { content } } } }), Encoding.UTF8, "application/json")
     };
+
+    private static (OpenAiCompatibleAiClient Client, RecordingLogger<OpenAiCompatibleAiClient> Logger) ClientFor(object response)
+    {
+        var logger = new RecordingLogger<OpenAiCompatibleAiClient>();
+        var handler = new RecordingHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(response), Encoding.UTF8, "application/json")
+        }));
+        return (CreateClient(handler, logger), logger);
+    }
+
+    private static OpenAiCompatibleAiClient CreateClient(HttpMessageHandler handler, ILogger<OpenAiCompatibleAiClient> logger) =>
+        new(new HttpClient(handler), Options.Create(new AiOptions
+        {
+            ChatCompletionsEndpoint = "https://example.invalid/v1/chat/completions",
+            ApiKey = "not-a-real-key",
+            Model = "gpt-6-luna"
+        }), logger);
 
     private sealed class RecordingHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {

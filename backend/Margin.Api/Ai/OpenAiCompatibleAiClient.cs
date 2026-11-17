@@ -96,28 +96,70 @@ public sealed partial class OpenAiCompatibleAiClient(
                 throw new AiProviderException(code, errorMessage, response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout);
             }
 
-            using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(cancellationToken));
-            var inputTokens = document.RootElement.TryGetProperty("usage", out var usage) ? ReadTokenCount(usage, "prompt_tokens", "input_tokens") : null;
-            var outputTokens = document.RootElement.TryGetProperty("usage", out usage) ? ReadTokenCount(usage, "completion_tokens", "output_tokens") : null;
-            var totalTokens = document.RootElement.TryGetProperty("usage", out usage) ? ReadTokenCount(usage, "total_tokens") : null;
-            if (!document.RootElement.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0
-                || !choices[0].TryGetProperty("message", out var message)
-                || !message.TryGetProperty("content", out var content)
-                || content.ValueKind != JsonValueKind.String)
+            JsonDocument document;
+            try
             {
-                LogCall(operation, counts, "malformed", inputTokens, outputTokens, totalTokens);
-                throw new AiProviderException("ai_malformed_output", "The explanation service returned an invalid response.");
+                document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
             }
-            LogCall(operation, counts, "success", inputTokens, outputTokens, totalTokens);
-            return content.GetString() ?? string.Empty;
+            catch (JsonException exception)
+            {
+                LogCall(operation, counts, "malformed_envelope", null, null, null,
+                    diagnostics: new ResponseDiagnostics(null, null, null, exception.LineNumber, exception.BytePositionInLine));
+                throw new AiProviderException("ai_malformed_output", "The explanation service returned an invalid response.", innerException: exception);
+            }
+            using (document)
+            {
+                var inputTokens = document.RootElement.TryGetProperty("usage", out var usage) ? ReadTokenCount(usage, "prompt_tokens", "input_tokens") : null;
+                var outputTokens = document.RootElement.TryGetProperty("usage", out usage) ? ReadTokenCount(usage, "completion_tokens", "output_tokens") : null;
+                var totalTokens = document.RootElement.TryGetProperty("usage", out usage) ? ReadTokenCount(usage, "total_tokens") : null;
+                if (!document.RootElement.TryGetProperty("choices", out var choices)
+                    || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0
+                    || choices[0].ValueKind != JsonValueKind.Object)
+                {
+                    LogCall(operation, counts, "malformed", inputTokens, outputTokens, totalTokens);
+                    throw new AiProviderException("ai_malformed_output", "The explanation service returned an invalid response.");
+                }
+                var choice = choices[0];
+                var rawFinishReason = ReadString(choice, "finish_reason");
+                var finishReason = SafeDiagnosticValue(rawFinishReason);
+                if (!choice.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object)
+                {
+                    LogCall(operation, counts, "malformed", inputTokens, outputTokens, totalTokens,
+                        diagnostics: new ResponseDiagnostics(finishReason, null, null, null, null));
+                    throw new AiProviderException("ai_malformed_output", "The explanation service returned an invalid response.");
+                }
+                var refusalPresent = message.TryGetProperty("refusal", out var refusal) && refusal.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+                var hasStringContent = message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String;
+                var generated = hasStringContent ? content.GetString() : null;
+                var diagnostics = new ResponseDiagnostics(finishReason, generated?.Length, refusalPresent, null, null);
+                if (refusalPresent)
+                {
+                    LogCall(operation, counts, "refused", inputTokens, outputTokens, totalTokens, diagnostics: diagnostics);
+                    throw new AiProviderException("ai_refused", "The explanation service declined this request.");
+                }
+                if (rawFinishReason is "length" or "content_filter")
+                {
+                    LogCall(operation, counts, "incomplete", inputTokens, outputTokens, totalTokens, diagnostics: diagnostics);
+                    throw new AiProviderException("ai_incomplete_output", "The explanation service stopped before completing its response.");
+                }
+                if (!string.Equals(rawFinishReason, "stop", StringComparison.Ordinal) || string.IsNullOrEmpty(generated))
+                {
+                    LogCall(operation, counts, "malformed", inputTokens, outputTokens, totalTokens, diagnostics: diagnostics);
+                    throw new AiProviderException("ai_malformed_output", "The explanation service returned an invalid response.");
+                }
+                LogCall(operation, counts, "success", inputTokens, outputTokens, totalTokens, diagnostics: diagnostics);
+                return generated;
+            }
         }
     }
 
     private void LogCall(string operation, (long Operation, long Total) counts, string outcome,
-        int? inputTokens, int? outputTokens, int? totalTokens, ProviderError? providerError = null) => logger.LogInformation(
-        "AI call operation={Operation} provider={Provider} model={Model} operationCallCount={OperationCallCount} totalCallCount={TotalCallCount} outcome={Outcome} inputTokens={InputTokens} outputTokens={OutputTokens} totalTokens={TotalTokens} providerErrorType={ProviderErrorType} providerErrorCode={ProviderErrorCode} providerErrorParameter={ProviderErrorParameter}",
+        int? inputTokens, int? outputTokens, int? totalTokens, ProviderError? providerError = null,
+        ResponseDiagnostics? diagnostics = null) => logger.LogInformation(
+        "AI call operation={Operation} provider={Provider} model={Model} operationCallCount={OperationCallCount} totalCallCount={TotalCallCount} outcome={Outcome} inputTokens={InputTokens} outputTokens={OutputTokens} totalTokens={TotalTokens} providerErrorType={ProviderErrorType} providerErrorCode={ProviderErrorCode} providerErrorParameter={ProviderErrorParameter} finishReason={FinishReason} contentLength={ContentLength} refusalPresent={RefusalPresent} jsonLineNumber={JsonLineNumber} jsonBytePosition={JsonBytePosition}",
         operation, ProviderLabel, Model, counts.Operation, counts.Total, outcome, inputTokens, outputTokens, totalTokens,
-        providerError?.Type, providerError?.Code, providerError?.Parameter);
+        providerError?.Type, providerError?.Code, providerError?.Parameter, diagnostics?.FinishReason,
+        diagnostics?.ContentLength, diagnostics?.RefusalPresent, diagnostics?.JsonLineNumber, diagnostics?.JsonBytePosition);
 
     private static async Task<ProviderError?> ReadProviderErrorAsync(HttpContent content, CancellationToken cancellationToken)
     {
@@ -156,10 +198,19 @@ public sealed partial class OpenAiCompatibleAiClient(
         return string.IsNullOrEmpty(normalized) ? null : normalized;
     }
 
+    private static string? ReadString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static string? SafeDiagnosticValue(string? value) => value is null
+        ? null
+        : value is { Length: > 0 and <= 40 } && ProviderDiagnosticRegex().IsMatch(value) ? value : "unrecognized";
+
     [GeneratedRegex("^[A-Za-z0-9_.\\[\\]-]+$", RegexOptions.CultureInvariant)]
     private static partial Regex ProviderDiagnosticRegex();
 
     private sealed record ProviderError(string? Type, string? Code, string? Parameter);
+    private sealed record ResponseDiagnostics(string? FinishReason, int? ContentLength, bool? RefusalPresent,
+        long? JsonLineNumber, long? JsonBytePosition);
 
     private static int? ReadTokenCount(JsonElement usage, params string[] names)
     {

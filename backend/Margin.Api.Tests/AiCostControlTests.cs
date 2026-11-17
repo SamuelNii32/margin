@@ -92,7 +92,7 @@ public sealed class AiCostControlTests
             requestJson = await request.Content!.ReadAsStringAsync();
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"choices":[{"message":{"content":"{}"}}],"usage":{"prompt_tokens":31,"completion_tokens":17,"total_tokens":48}}""", Encoding.UTF8, "application/json")
+                Content = new StringContent("""{"choices":[{"finish_reason":"stop","message":{"content":"{}"}}],"usage":{"prompt_tokens":31,"completion_tokens":17,"total_tokens":48}}""", Encoding.UTF8, "application/json")
             };
         });
         var logger = new CapturingLogger<OpenAiCompatibleAiClient>();
@@ -129,7 +129,7 @@ public sealed class AiCostControlTests
             requestJson = await request.Content!.ReadAsStringAsync();
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"choices":[{"message":{"content":"{}"}}]}""", Encoding.UTF8, "application/json")
+                Content = new StringContent("""{"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}""", Encoding.UTF8, "application/json")
             };
         });
         var client = new OpenAiCompatibleAiClient(new HttpClient(handler), Options.Create(new AiOptions
