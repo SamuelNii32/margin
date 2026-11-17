@@ -1,13 +1,14 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using Margin.Api.Configuration;
 using Microsoft.Extensions.Options;
 
 namespace Margin.Api.Ai;
 
-public sealed class OpenAiCompatibleAiClient(
+public sealed partial class OpenAiCompatibleAiClient(
     HttpClient http,
     IOptions<AiOptions> configured,
     ILogger<OpenAiCompatibleAiClient> logger,
@@ -15,11 +16,13 @@ public sealed class OpenAiCompatibleAiClient(
 {
     private readonly AiOptions options = configured.Value;
     private readonly AiCallCounter callCounter = sharedCounter ?? new AiCallCounter();
+    private string? ConfiguredModel => NormalizeSetting(options.Model);
+    private string? ConfiguredReasoningEffort => NormalizeSetting(options.ReasoningEffort);
 
     public bool IsConfigured => Uri.TryCreate(options.ChatCompletionsEndpoint, UriKind.Absolute, out _)
-        && !string.IsNullOrWhiteSpace(options.ApiKey) && !string.IsNullOrWhiteSpace(options.Model);
+        && !string.IsNullOrWhiteSpace(options.ApiKey) && ConfiguredModel is not null;
     public string ProviderLabel => options.ProviderLabel;
-    public string Model => options.Model ?? "unconfigured";
+    public string Model => ConfiguredModel ?? "unconfigured";
 
     public async Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
     {
@@ -39,7 +42,7 @@ public sealed class OpenAiCompatibleAiClient(
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
         var payload = new Dictionary<string, object?>
         {
-            ["model"] = options.Model,
+            ["model"] = Model,
             ["messages"] = new object[]
             {
                 new { role = "system", content = systemPrompt },
@@ -63,8 +66,8 @@ public sealed class OpenAiCompatibleAiClient(
                 ? Math.Clamp(options.MaxOutputTokens * writtenBatchSize, 800, 8000)
                 : Math.Clamp(options.MaxOutputTokens, 100, 1200)
         };
-        if (!string.IsNullOrWhiteSpace(options.ReasoningEffort))
-            payload["reasoning_effort"] = options.ReasoningEffort;
+        if (ConfiguredReasoningEffort is not null)
+            payload["reasoning_effort"] = ConfiguredReasoningEffort;
         request.Content = JsonContent.Create(payload);
 
         HttpResponseMessage response;
@@ -84,7 +87,8 @@ public sealed class OpenAiCompatibleAiClient(
         {
             if (!response.IsSuccessStatusCode)
             {
-                LogCall(operation, counts, $"http_{(int)response.StatusCode}", null, null, null);
+                var providerError = await ReadProviderErrorAsync(response.Content, cancellationToken);
+                LogCall(operation, counts, $"http_{(int)response.StatusCode}", null, null, null, providerError);
                 var code = response.StatusCode == HttpStatusCode.TooManyRequests ? "ai_rate_limited" : "ai_provider_error";
                 var errorMessage = response.StatusCode == HttpStatusCode.TooManyRequests
                     ? "The explanation service is rate limited. Try again later."
@@ -110,9 +114,52 @@ public sealed class OpenAiCompatibleAiClient(
     }
 
     private void LogCall(string operation, (long Operation, long Total) counts, string outcome,
-        int? inputTokens, int? outputTokens, int? totalTokens) => logger.LogInformation(
-        "AI call operation={Operation} provider={Provider} model={Model} operationCallCount={OperationCallCount} totalCallCount={TotalCallCount} outcome={Outcome} inputTokens={InputTokens} outputTokens={OutputTokens} totalTokens={TotalTokens}",
-        operation, ProviderLabel, Model, counts.Operation, counts.Total, outcome, inputTokens, outputTokens, totalTokens);
+        int? inputTokens, int? outputTokens, int? totalTokens, ProviderError? providerError = null) => logger.LogInformation(
+        "AI call operation={Operation} provider={Provider} model={Model} operationCallCount={OperationCallCount} totalCallCount={TotalCallCount} outcome={Outcome} inputTokens={InputTokens} outputTokens={OutputTokens} totalTokens={TotalTokens} providerErrorType={ProviderErrorType} providerErrorCode={ProviderErrorCode} providerErrorParameter={ProviderErrorParameter}",
+        operation, ProviderLabel, Model, counts.Operation, counts.Total, outcome, inputTokens, outputTokens, totalTokens,
+        providerError?.Type, providerError?.Code, providerError?.Parameter);
+
+    private static async Task<ProviderError?> ReadProviderErrorAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        const int maximumBytes = 16 * 1024;
+        try
+        {
+            await using var source = await content.ReadAsStreamAsync(cancellationToken);
+            using var buffered = new MemoryStream();
+            var chunk = new byte[2048];
+            while (true)
+            {
+                var read = await source.ReadAsync(chunk, cancellationToken);
+                if (read == 0) break;
+                if (buffered.Length + read > maximumBytes) return null;
+                await buffered.WriteAsync(chunk.AsMemory(0, read), cancellationToken);
+            }
+            buffered.Position = 0;
+            using var document = await JsonDocument.ParseAsync(buffered, cancellationToken: cancellationToken);
+            if (!document.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return null;
+            return new ProviderError(SafeProviderField(error, "type"), SafeProviderField(error, "code"), SafeProviderField(error, "param"));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
+    private static string? SafeProviderField(JsonElement error, string name)
+    {
+        if (!error.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String) return null;
+        var candidate = value.GetString();
+        return candidate is { Length: > 0 and <= 160 } && ProviderDiagnosticRegex().IsMatch(candidate) ? candidate : null;
+    }
+
+    private static string? NormalizeSetting(string? value)
+    {
+        var normalized = value?.Trim();
+        return string.IsNullOrEmpty(normalized) ? null : normalized;
+    }
+
+    [GeneratedRegex("^[A-Za-z0-9_.\\[\\]-]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex ProviderDiagnosticRegex();
+
+    private sealed record ProviderError(string? Type, string? Code, string? Parameter);
 
     private static int? ReadTokenCount(JsonElement usage, params string[] names)
     {
