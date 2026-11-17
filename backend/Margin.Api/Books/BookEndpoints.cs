@@ -192,16 +192,17 @@ public static class BookEndpoints
         if (book is null) return Results.NotFound();
         var chapter = await db.Chapters.AsNoTracking().SingleOrDefaultAsync(x => x.Id == chapterId && x.BookId == bookId, cancellationToken);
         if (chapter is null) return Results.NotFound();
-        if (book.ContentsOrigin != ContentsOrigin.Continuous && chapter.Kind == ReadingSectionKind.Chapter && !chapter.IsFrontMatter)
+        if (book.ContentsOrigin != ContentsOrigin.Continuous && ChapterProgression.RequiresReview(chapter))
         {
-            var learning = await db.Chapters.AsNoTracking().Where(x => x.BookId == bookId && x.Kind == ReadingSectionKind.Chapter && !x.IsFrontMatter).OrderBy(x => x.Order).ToListAsync(cancellationToken);
+            var learning = (await db.Chapters.AsNoTracking().Where(x => x.BookId == bookId).OrderBy(x => x.Order).ToListAsync(cancellationToken))
+                .Where(ChapterProgression.RequiresReview).ToList();
             var index = learning.FindIndex(x => x.Id == chapter.Id);
             if (index > 0)
             {
                 var previous = learning[index - 1];
                 var unlocked = await db.ChapterReviews.AnyAsync(x => x.OwnerId == user.UserId && x.BookId == bookId && x.ChapterSnapshotId == previous.Id
                     && (x.Status == ChapterReviewStatus.Completed || (x.Status == ChapterReviewStatus.NeedsRevisit && x.ProgressionGranted)), cancellationToken);
-                if (!unlocked) return Results.StatusCode(StatusCodes.Status423Locked);
+                if (!unlocked) return Results.Json(new { error = "Complete the previous learning chapter review before opening this chapter." }, statusCode: StatusCodes.Status423Locked);
             }
         }
         var paragraphs = await db.Paragraphs.AsNoTracking().Where(x => x.BookId == bookId && x.ReadingOrder >= chapter.StartReadingOrder && x.ReadingOrder <= chapter.EndReadingOrder).OrderBy(x => x.ReadingOrder).ToListAsync(cancellationToken);

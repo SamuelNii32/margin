@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readLegacyStoredProgress, resumeTarget, startChapter } from '../src/readingProgress.ts'
+import { readLegacyStoredProgress, requiresChapterReview, resumeTarget, startChapter } from '../src/readingProgress.ts'
 import type { BookDetail, Chapter, ReadingPosition } from '../src/types.ts'
 
 const chapter = (id: string, title: string, kind: Chapter['kind'], start: number, end: number): Chapter => ({
@@ -24,6 +24,15 @@ test('first open starts at an identified introduction, otherwise the first learn
   const first = chapter('one', 'First idea', 'chapter', 9, 20)
   assert.equal(startChapter(book([opening, intro, first]))?.id, 'intro')
   assert.equal(startChapter(book([opening, first]))?.id, 'one')
+})
+
+test('opening pages, introductions, and part headings do not create a review requirement', () => {
+  const opening = chapter('opening', 'Copyright', 'frontMatter', 0, 1)
+  const intro = chapter('intro', 'Introduction: Why habits matter', 'chapter', 2, 4)
+  const part = chapter('part', 'Part One', 'part', 5, 5)
+  const first = chapter('one', 'The fundamentals', 'chapter', 6, 12)
+  assert.equal(startChapter(book([opening, intro, part, first]))?.id, 'intro')
+  assert.deepEqual([opening, intro, part, first].map(requiresChapterReview), [false, false, false, true])
 })
 
 test('continuous reading starts with the readable fallback', () => {

@@ -15,6 +15,10 @@ export interface ResumeTarget { chapter: Chapter; position: ReadingPosition; sou
 
 const introductionTitle = /^(introduction|introductory note|preface|foreword|prologue)\b/i
 
+export function requiresChapterReview(chapter: Chapter) {
+  return chapter.kind === 'chapter' && !chapter.isFrontMatter && !introductionTitle.test(chapter.title.trim())
+}
+
 export function progressKey(bookId: string) { return `margin:position:${bookId}` }
 
 export function readStoredProgress(bookId: string): StoredReadingProgress | undefined {
@@ -51,8 +55,8 @@ export function findPositionChapter(book: BookDetail, position?: ReadingPosition
 
 export function startChapter(book: BookDetail) {
   if (!book.hasCustomReadingMap) return book.chapters[0]
-  return book.chapters.find(chapter => chapter.kind === 'frontMatter' && introductionTitle.test(chapter.title.trim()))
-    ?? book.chapters.find(chapter => chapter.kind === 'chapter')
+  return book.chapters.find(chapter => introductionTitle.test(chapter.title.trim()) && !requiresChapterReview(chapter))
+    ?? book.chapters.find(requiresChapterReview)
     ?? book.chapters[0]
 }
 

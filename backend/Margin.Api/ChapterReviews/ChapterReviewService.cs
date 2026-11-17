@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Margin.Api.Ai;
+using Margin.Api.Books;
 using Margin.Api.Data;
 using Margin.Api.Domain;
 using Microsoft.EntityFrameworkCore;
@@ -254,7 +255,7 @@ public sealed class ChapterReviewService(MarginDbContext db, IAiClient ai, TimeP
     {
         var book = await db.Books.AsNoTracking().SingleOrDefaultAsync(x => x.Id == bookId && x.OwnerId == ownerId && x.ProcessingStatus == ProcessingStatus.Ready, ct);
         var chapter = await db.Chapters.AsNoTracking().SingleOrDefaultAsync(x => x.Id == chapterId && x.BookId == bookId, ct);
-        if (book is null || chapter is null || chapter.Kind != ReadingSectionKind.Chapter || chapter.IsFrontMatter) return null;
+        if (book is null || chapter is null || !ChapterProgression.RequiresReview(chapter)) return null;
         var paragraphs = await db.Paragraphs.AsNoTracking().Where(x => x.BookId == bookId && x.ReadingOrder >= chapter.StartReadingOrder && x.ReadingOrder <= chapter.EndReadingOrder).OrderBy(x => x.ReadingOrder).ToListAsync(ct);
         return paragraphs.Count == 0 ? null : (book, chapter, paragraphs);
     }

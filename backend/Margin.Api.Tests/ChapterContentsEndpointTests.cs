@@ -122,6 +122,32 @@ public sealed class ChapterContentsEndpointTests
         Assert.Equal(System.Net.HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Introductory_and_structural_sections_do_not_lock_the_first_learning_chapter()
+    {
+        using var factory = new ChapterApiFactory();
+        var seeded = await factory.SeedProgressionBookAsync();
+        using var client = factory.CreateClient();
+
+        using var startReading = await client.GetAsync(
+            $"/api/books/{seeded.BookId}/chapters/{seeded.IntroductionId}/reader", TestContext.Current.CancellationToken);
+        using var firstLearning = await client.GetAsync(
+            $"/api/books/{seeded.BookId}/chapters/{seeded.FirstLearningId}/reader", TestContext.Current.CancellationToken);
+        using var laterLearning = await client.GetAsync(
+            $"/api/books/{seeded.BookId}/chapters/{seeded.LaterLearningId}/reader", TestContext.Current.CancellationToken);
+
+        startReading.EnsureSuccessStatusCode();
+        firstLearning.EnsureSuccessStatusCode();
+        Assert.Equal(System.Net.HttpStatusCode.Locked, laterLearning.StatusCode);
+        var locked = await laterLearning.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+        Assert.Contains("previous learning chapter review", locked.GetProperty("error").GetString());
+
+        await factory.CompleteReviewAsync(seeded.BookId, seeded.FirstLearningId);
+        using var unlockedLater = await client.GetAsync(
+            $"/api/books/{seeded.BookId}/chapters/{seeded.LaterLearningId}/reader", TestContext.Current.CancellationToken);
+        unlockedLater.EnsureSuccessStatusCode();
+    }
+
     private sealed class ChapterApiFactory : WebApplicationFactory<Program>
     {
         private readonly SqliteConnection connection = new("Data Source=:memory:");
@@ -194,12 +220,74 @@ public sealed class ChapterContentsEndpointTests
             return (bookId, paragraphs.Select(x => x.Id).ToArray());
         }
 
+        public async Task<ProgressionSeed> SeedProgressionBookAsync()
+        {
+            _ = CreateClient();
+            await using var scope = Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MarginDbContext>();
+            await db.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
+            var bookId = Guid.NewGuid();
+            var paragraphs = Enumerable.Range(0, 5).Select(order => new Paragraph
+            {
+                Id = Guid.NewGuid(), BookId = bookId, ReadingOrder = order, PageNumber = order + 1,
+                PageParagraphIndex = 0, Text = $"Fresh fixture paragraph {order}."
+            }).ToArray();
+            var openingId = Guid.NewGuid();
+            var introductionId = Guid.NewGuid();
+            var partId = Guid.NewGuid();
+            var firstLearningId = Guid.NewGuid();
+            var laterLearningId = Guid.NewGuid();
+            db.Books.Add(new Book
+            {
+                Id = bookId, OwnerId = ownerId, Title = "Fresh progression fixture", OriginalFileName = "fresh.pdf",
+                StorageKey = "fresh.pdf", ProcessingStatus = ProcessingStatus.Ready, HasCustomReadingMap = true,
+                ContentsOrigin = ContentsOrigin.Detected
+            });
+            db.Paragraphs.AddRange(paragraphs);
+            db.Chapters.AddRange(
+                Section(openingId, 0, "Opening pages", ReadingSectionKind.FrontMatter, true),
+                // Reproduce an ambiguous introduction persisted as a Chapter by an earlier contents choice.
+                Section(introductionId, 1, "Introduction: An opening idea", ReadingSectionKind.Chapter, false),
+                Section(partId, 2, "Part One", ReadingSectionKind.Part, false),
+                Section(firstLearningId, 3, "First learning chapter", ReadingSectionKind.Chapter, false),
+                Section(laterLearningId, 4, "Later learning chapter", ReadingSectionKind.Chapter, false));
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+            return new(bookId, introductionId, firstLearningId, laterLearningId);
+
+            Chapter Section(Guid id, int order, string title, ReadingSectionKind kind, bool frontMatter) => new()
+            {
+                Id = id, BookId = bookId, Order = order, Title = title, Kind = kind, IsFrontMatter = frontMatter,
+                StartParagraphId = paragraphs[order].Id, StartReadingOrder = order, EndReadingOrder = order
+            };
+        }
+
+        public async Task CompleteReviewAsync(Guid bookId, Guid chapterId)
+        {
+            await using var scope = Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MarginDbContext>();
+            var chapter = await db.Chapters.SingleAsync(x => x.Id == chapterId, TestContext.Current.CancellationToken);
+            var paragraph = await db.Paragraphs.SingleAsync(x => x.BookId == bookId && x.ReadingOrder == chapter.StartReadingOrder, TestContext.Current.CancellationToken);
+            var now = DateTimeOffset.UtcNow;
+            db.ChapterReviews.Add(new ChapterReview
+            {
+                Id = Guid.NewGuid(), OwnerId = ownerId, BookId = bookId, ChapterSnapshotId = chapterId,
+                StartParagraphId = paragraph.Id, EndParagraphId = paragraph.Id, SectionTitle = chapter.Title,
+                StartReadingOrder = chapter.StartReadingOrder, EndReadingOrder = chapter.EndReadingOrder,
+                ContentFingerprint = Guid.NewGuid().ToString("N"), Status = ChapterReviewStatus.Completed,
+                GenerationStatus = ChapterReviewGenerationStatus.Ready, SummaryPrompt = "Summary", SummaryGuide = "Guide",
+                CreatedAt = now, UpdatedAt = now
+            });
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+
         protected override void Dispose(bool disposing)
         {
             base.Dispose(disposing);
             if (disposing) connection.Dispose();
         }
     }
+
+    private sealed record ProgressionSeed(Guid BookId, Guid IntroductionId, Guid FirstLearningId, Guid LaterLearningId);
 
     private sealed record TestCurrentUser(Guid UserId) : ICurrentUser;
 }

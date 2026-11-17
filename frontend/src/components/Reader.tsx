@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ApiError, explainVocabulary, getReader, getVocabularyLookup, retryVocabularyGeneration, retryVocabularySave } from '../api'
-import { hasUnsyncedChanges, readStoredProgress, writeStoredProgress } from '../readingProgress'
+import { hasUnsyncedChanges, readStoredProgress, requiresChapterReview, writeStoredProgress } from '../readingProgress'
 import { readingPositionSync } from '../readingPositionSync'
 import { rangeFromTextOffsets, selectionAnchor } from '../selectionAnchor'
 import { positionSelectionAction, vocabularyPresentation } from '../selectionPosition'
@@ -448,7 +448,7 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
             : paragraph.text}</p>{(index === 0 || paragraph.pageNumber !== data.paragraphs[index - 1].pageNumber) && <button className="page-reference" onClick={() => openPreview(paragraph.pageNumber)} aria-label={`Preview original PDF at page ${paragraph.pageNumber}`}>p. {paragraph.pageNumber} ↗</button>}
         </div>)}
       </article>
-      {chapter.kind === 'chapter' && !chapter.isFrontMatter && book.contentsOrigin !== 'continuous' && <div className="review-invitation"><p className="eyebrow">Understanding check</p><h2>Finished this section?</h2><p>Answer three short questions and summarise the key ideas in your own words.</p><button className="primary" onClick={onReview}>{book.contentsOrigin === 'appCreated' ? 'Review this section' : 'Review this chapter'}</button></div>}
+      {requiresChapterReview(chapter) && book.contentsOrigin !== 'continuous' && <div className="review-invitation"><p className="eyebrow">Understanding check</p><h2>Finished this section?</h2><p>Answer three short questions and summarise the key ideas in your own words.</p><button className="primary" onClick={onReview}>{book.contentsOrigin === 'appCreated' ? 'Review this section' : 'Review this chapter'}</button></div>}
     </main>
     {selection && (!panelSelection || vocabularyMode === 'side') && <button ref={selectionActionRef} className={`explain-selection explain-${selectionActionPosition?.placement ?? 'above'}`}
       style={selectionActionPosition ? { left: selectionActionPosition.left, top: selectionActionPosition.top } : { visibility: 'hidden' }}

@@ -18,6 +18,7 @@ test('chapter review presents three questions, summary, drafts, feedback, and re
 })
 
 test('reader only invites review for learning chapters and labels app-created sections generically', () => {
+  assert.match(reader, /requiresChapterReview\(chapter\)/)
   assert.match(reader, /contentsOrigin !== 'continuous'/)
   assert.match(reader, /contentsOrigin === 'appCreated' \? 'Review this section' : 'Review this chapter'/)
   assert.doesNotMatch(reader, /title\.toLowerCase\(\)\.includes\('section'\)/)
