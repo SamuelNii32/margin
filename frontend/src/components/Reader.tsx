@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ApiError, explainVocabulary, getReader, getVocabularyLookup, retryVocabularyGeneration, retryVocabularySave } from '../api'
-import { hasUnsyncedChanges, readStoredProgress, requiresChapterReview, writeStoredProgress } from '../readingProgress'
+import { hasUnsyncedChanges, readStoredProgress, requiresChapterReview, resolveResumePosition, writeStoredProgress } from '../readingProgress'
 import { readingPositionSync } from '../readingPositionSync'
 import { rangeFromTextOffsets, selectionAnchor } from '../selectionAnchor'
 import { positionSelectionAction, vocabularyPresentation } from '../selectionPosition'
@@ -19,16 +19,17 @@ interface ReaderProps {
   book: BookDetail
   chapter: Chapter
   intent: ReadingIntent
-  resumePosition?: ReadingPosition
   onBack: () => void
+  onRequiredReview: (chapterId: string) => void
   onReview: () => void
   onUseServerPosition: (position: ReadingPosition) => void
   onOpenVocabulary: (position?: ReadingPosition) => void
 }
 
-export function Reader({ book, chapter, intent, resumePosition, onBack, onReview, onUseServerPosition, onOpenVocabulary }: ReaderProps) {
+export function Reader({ book, chapter, intent, onBack, onRequiredReview, onReview, onUseServerPosition, onOpenVocabulary }: ReaderProps) {
   const [data, setData] = useState<ReaderData | null>(null)
   const [loadError, setLoadError] = useState('')
+  const [requiredReview, setRequiredReview] = useState<{ id: string; title?: string }>()
   const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem('margin:font-size') ?? 20))
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('margin:theme') as Theme | null) ?? 'warm')
   const [saveState, setSaveState] = useState<SaveState>('Saved')
@@ -144,7 +145,7 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
     progressSuppressed.current = true
     previewOpen.current = false
     vocabularyOpen.current = false
-    setData(null); setLoadError(''); setSaveState('Saved'); setConflict(undefined)
+    setData(null); setLoadError(''); setRequiredReview(undefined); setSaveState('Saved'); setConflict(undefined)
     void readingPositionSync.wait(book.id).then(() => getReader(book.id, chapter.id)).then(result => {
       if (!active) return
       const stored = readStoredProgress(book.id)
@@ -160,7 +161,7 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
         writeStoredProgress(book.id, { ...stored, conflict: initialConflict })
         setSaveState('Progress conflict')
       }
-      const requested = intent === 'continue' ? resumePosition : undefined
+      const requested = intent === 'continue' ? resolveResumePosition(result.position, stored)?.position : undefined
       const validRequested = requested && result.paragraphs.some(paragraph => paragraph.id === requested.paragraphId && requested.textOffset <= paragraph.text.length)
         ? requested : undefined
       setData({ ...result, position: validRequested })
@@ -168,9 +169,15 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
       if ((intent === 'start' || intent === 'chapter') && opening) {
         queuePosition({ paragraphId: opening.id, readingOrder: opening.readingOrder, textOffset: 0, updatedAt: new Date().toISOString() })
       }
-    }).catch(reason => { if (active) setLoadError(reason instanceof Error ? reason.message : 'Could not open this section.') })
+    }).catch(reason => {
+      if (!active) return
+      if (reason instanceof ApiError && reason.status === 423 && reason.code === 'chapter_locked' && reason.requiredChapterId) {
+        setRequiredReview({ id: reason.requiredChapterId, title: reason.requiredChapterTitle })
+      }
+      setLoadError(reason instanceof Error ? reason.message : 'Could not open this section.')
+    })
     return () => { active = false; window.clearTimeout(saveTimer.current) }
-  }, [book.id, chapter.id, intent, resumePosition?.paragraphId, resumePosition?.textOffset])
+  }, [book.id, chapter.id, intent])
 
   useEffect(() => {
     if (!data) return
@@ -193,6 +200,22 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
     }))
     return () => { cancelAnimationFrame(frame); if (releaseTimer) window.clearTimeout(releaseTimer) }
   }, [data])
+
+  const visiblePosition = () => {
+    if (!data) return undefined
+    const candidates = data.paragraphs.map(paragraph => ({ paragraph, element: document.getElementById(`paragraph-${paragraph.id}`) })).filter(item => item.element)
+    const visible = candidates.find(item => item.element!.getBoundingClientRect().bottom > 120) ?? candidates.at(-1)
+    if (!visible) return undefined
+    const rect = visible.element!.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (120 - rect.top) / Math.max(rect.height, 1)))
+    return { paragraphId: visible.paragraph.id, readingOrder: visible.paragraph.readingOrder,
+      textOffset: Math.min(visible.paragraph.text.length, Math.floor(visible.paragraph.text.length * ratio)), updatedAt: new Date().toISOString() }
+  }
+
+  const stagePosition = (position: ReadingPosition) => {
+    draftPosition.current = position
+    writeStoredProgress(book.id, { position, serverUpdatedAt: serverPosition.current?.updatedAt, conflict: conflictPosition.current })
+  }
 
   const flushDraft = async () => {
     if (saveInFlight.current || conflictPosition.current || !draftPosition.current) return
@@ -225,8 +248,7 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
   }
 
   const queuePosition = (position: ReadingPosition) => {
-    draftPosition.current = position
-    writeStoredProgress(book.id, { position, serverUpdatedAt: serverPosition.current?.updatedAt, conflict: conflictPosition.current })
+    stagePosition(position)
     if (!conflictPosition.current) void flushDraft()
   }
 
@@ -234,24 +256,30 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
     if (!data) return
     const onScroll = () => {
       if (progressSuppressed.current || previewOpen.current || vocabularyBlocksProgress.current || conflictPosition.current) return
+      const latest = visiblePosition()
+      if (latest) stagePosition(latest)
       window.clearTimeout(saveTimer.current)
       saveTimer.current = window.setTimeout(() => {
         if (progressSuppressed.current || previewOpen.current || vocabularyBlocksProgress.current || conflictPosition.current) return
-        const candidates = data.paragraphs.map(paragraph => ({ paragraph, element: document.getElementById(`paragraph-${paragraph.id}`) })).filter(item => item.element)
-        const visible = candidates.find(item => item.element!.getBoundingClientRect().bottom > 120) ?? candidates.at(-1)
-        if (!visible) return
-        const rect = visible.element!.getBoundingClientRect()
-        const ratio = Math.max(0, Math.min(1, (120 - rect.top) / Math.max(rect.height, 1)))
-        queuePosition({
-          paragraphId: visible.paragraph.id,
-          readingOrder: visible.paragraph.readingOrder,
-          textOffset: Math.min(visible.paragraph.text.length, Math.floor(visible.paragraph.text.length * ratio)),
-          updatedAt: new Date().toISOString(),
-        })
+        void flushDraft()
       }, 650)
     }
     window.addEventListener('scroll', onScroll, { passive: true })
-    return () => { window.removeEventListener('scroll', onScroll); window.clearTimeout(saveTimer.current) }
+    const persistBeforeExit = () => {
+      if (progressSuppressed.current || previewOpen.current || vocabularyBlocksProgress.current || conflictPosition.current) return
+      const latest = visiblePosition()
+      if (latest) stagePosition(latest)
+    }
+    const onVisibilityChange = () => { if (document.visibilityState === 'hidden') persistBeforeExit() }
+    window.addEventListener('pagehide', persistBeforeExit)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      persistBeforeExit()
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('pagehide', persistBeforeExit)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.clearTimeout(saveTimer.current)
+    }
   }, [book.id, data])
 
   useEffect(() => {
@@ -408,16 +436,6 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
       void runVocabularyRequest(() => retryVocabularySave(book.id, vocabularyLookup.recoveryToken!))
   }
 
-  const visiblePosition = () => {
-    if (!data) return undefined
-    const candidates = data.paragraphs.map(paragraph => ({ paragraph, element: document.getElementById(`paragraph-${paragraph.id}`) })).filter(item => item.element)
-    const visible = candidates.find(item => item.element!.getBoundingClientRect().bottom > 120) ?? candidates.at(-1)
-    if (!visible) return undefined
-    const rect = visible.element!.getBoundingClientRect()
-    const ratio = Math.max(0, Math.min(1, (120 - rect.top) / Math.max(rect.height, 1)))
-    return { paragraphId: visible.paragraph.id, readingOrder: visible.paragraph.readingOrder,
-      textOffset: Math.min(visible.paragraph.text.length, Math.floor(visible.paragraph.text.length * ratio)), updatedAt: new Date().toISOString() }
-  }
   const openVocabularyNotes = () => {
     const current = visiblePosition()
     if (current && !progressSuppressed.current && !conflictPosition.current) queuePosition(current)
@@ -428,7 +446,14 @@ export function Reader({ book, chapter, intent, resumePosition, onBack, onReview
   }
   const changeTheme = (value: Theme) => { setTheme(value); localStorage.setItem('margin:theme', value) }
 
-  if (!data) return <div className="center-state">{loadError || 'Preparing the page…'}</div>
+  if (!data) return <div className="reader-screen theme-warm">
+    <header className="reader-header"><button className="back" onClick={onBack}>← <span>Back to contents</span></button><div className="reader-title"><strong>{chapter.title}</strong><span>{book.title}</span></div></header>
+    <main className="reader-state" aria-live="polite">
+      <h1>{requiredReview ? 'This chapter is locked' : loadError ? 'Couldn’t open this chapter' : 'Opening this chapter…'}</h1>
+      <p>{loadError || 'Restoring your saved reading place.'}</p>
+      {(loadError || requiredReview) && <div className="practice-actions"><button className="secondary-button" onClick={onBack}>Back to contents</button>{requiredReview && <button className="primary" onClick={() => onRequiredReview(requiredReview.id)}>Review {requiredReview.title ?? 'the required chapter'}</button>}</div>}
+    </main>
+  </div>
   return <div className={`reader-screen theme-${theme}${panelSelection && vocabularyMode === 'side' ? ' vocabulary-side-open' : ''}`}>
     <header className="reader-header">
       <button className="back" onClick={onBack}>← <span>Contents</span></button>

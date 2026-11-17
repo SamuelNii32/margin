@@ -4,6 +4,7 @@ import test from 'node:test'
 
 const reader = readFileSync(new URL('../src/components/Reader.tsx', import.meta.url), 'utf8')
 const overview = readFileSync(new URL('../src/components/BookOverview.tsx', import.meta.url), 'utf8')
+const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 
 test('overview exposes explicit start, continue, and chapter intents', () => {
   assert.match(overview, /resume \? 'Continue reading' : 'Start reading'/)
@@ -13,11 +14,27 @@ test('overview exposes explicit start, continue, and chapter intents', () => {
   assert.match(overview, /readLegacyStoredProgress\(bookId\)[\s\S]*getParagraphLocation\(bookId, legacy\.position\.paragraphId\)[\s\S]*readingOrder: location\.readingOrder/)
 })
 
-test('reader restores only a requested continue position', () => {
-  assert.match(reader, /intent === 'continue' \? resumePosition : undefined/)
+test('reader restores a valid server or device continue position', () => {
+  assert.match(reader, /intent === 'continue' \? resolveResumePosition\(result\.position, stored\)\?\.position : undefined/)
+  assert.match(app, /resolvedResume = route\.name === 'reader' && route\.intent === 'continue' \? resumeTarget\(book\)/)
+  assert.match(app, /const chapter = resolvedResume\?\.chapter \?\? routedChapter/)
   assert.match(reader, /result\.paragraphs\.some\(paragraph => paragraph\.id === requested\.paragraphId/)
   assert.doesNotMatch(reader, /const position = result\.position \?\? local/)
   assert.match(reader, /document\.documentElement\.style\.scrollBehavior = 'auto'[\s\S]*window\.scrollTo/)
+})
+
+test('scroll and page exit synchronously preserve local progress before server debounce', () => {
+  const scroll = reader.match(/const onScroll = \(\) => \{([\s\S]*?)window\.clearTimeout\(saveTimer\.current\)/)?.[1] ?? ''
+  assert.match(scroll, /const latest = visiblePosition\(\)[\s\S]*stagePosition\(latest\)/)
+  assert.match(reader, /const stagePosition = \(position: ReadingPosition\)[\s\S]*writeStoredProgress/)
+  assert.match(reader, /window\.addEventListener\('pagehide', persistBeforeExit\)/)
+  assert.match(reader, /return \(\) => \{[\s\S]*persistBeforeExit\(\)[\s\S]*removeEventListener\('pagehide'/)
+})
+
+test('explicit contents chapter routes still commit the chosen chapter start', () => {
+  assert.match(overview, /onRead\(book, chapter, 'chapter'\)/)
+  assert.match(reader, /\(intent === 'start' \|\| intent === 'chapter'\) && opening/)
+  assert.doesNotMatch(app, /route\.intent === 'chapter'[\s\S]*resumeTarget/)
 })
 
 test('successfully opening a section commits its beginning without relying on a scroll event', () => {

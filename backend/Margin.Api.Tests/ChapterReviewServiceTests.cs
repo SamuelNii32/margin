@@ -3,8 +3,12 @@ using Margin.Api.ChapterReviews;
 using Margin.Api.Data;
 using Margin.Api.Domain;
 using Microsoft.Data.Sqlite;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Margin.Api.Configuration;
 using System.Data.Common;
 
 namespace Margin.Api.Tests;
@@ -147,6 +151,128 @@ public sealed class ChapterReviewServiceTests : IDisposable
         Assert.Equal(0, ai.Calls);
     }
 
+    [Theory]
+    [InlineData("ai_provider_error", "review_provider_http_error")]
+    [InlineData("ai_timeout", "review_provider_timeout")]
+    [InlineData("ai_malformed_output", "review_invalid_output")]
+    public async Task Generation_failures_are_specific_cached_and_never_retried_automatically(string providerCode, string expectedCode)
+    {
+        await using var db = new MarginDbContext(options);
+        var ai = new FailingReviewAiClient(providerCode);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var first = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var reopened = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        Assert.Equal("failed", first!.GenerationStatus);
+        Assert.Equal(expectedCode, first.GenerationFailureCode);
+        Assert.Equal(first.Id, reopened!.Id);
+        Assert.Equal(1, ai.Calls);
+        Assert.DoesNotContain("provider rejected secret body", first.GenerationFailure ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Invalid_generation_json_is_reported_as_invalid_output_without_background_retry()
+    {
+        await using var db = new MarginDbContext(options);
+        var ai = new InvalidReviewAiClient();
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        Assert.Equal("review_invalid_output", review!.GenerationFailureCode);
+        Assert.Equal(1, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Generated_review_save_failure_retries_only_the_save_and_duplicate_retries_are_idempotent()
+    {
+        var failingOptions = new DbContextOptionsBuilder<MarginDbContext>().UseSqlite(connection)
+            .AddInterceptors(new FailQuestionInsertThreeTimesInterceptor()).Options;
+        await using var db = new MarginDbContext(failingOptions);
+        var ai = new DeterministicTestAiClient();
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+
+        var failed = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var reopened = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        Assert.Equal("review_save_failed", failed!.GenerationFailureCode);
+        Assert.NotNull(failed.GenerationRecoveryToken);
+        Assert.Equal(failed.Id, reopened!.Id);
+        Assert.Equal(1, ai.Calls);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RetryGenerationSaveAsync(Guid.NewGuid(), bookId, failed.Id, failed.GenerationRecoveryToken!, TestContext.Current.CancellationToken));
+        var saved = await service.RetryGenerationSaveAsync(owner, bookId, failed.Id, failed.GenerationRecoveryToken!, TestContext.Current.CancellationToken);
+        var duplicate = await service.RetryGenerationSaveAsync(owner, bookId, failed.Id, failed.GenerationRecoveryToken!, TestContext.Current.CancellationToken);
+        Assert.Equal("ready", saved!.GenerationStatus);
+        Assert.Equal(saved.Id, duplicate!.Id);
+        Assert.Equal(3, saved.Questions.Count);
+        Assert.Equal(1, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Save_recovery_rejects_a_stale_attempt()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 17, 12, 0, 0, TimeSpan.Zero));
+        var protection = new EphemeralDataProtectionProvider();
+        var failingOptions = new DbContextOptionsBuilder<MarginDbContext>().UseSqlite(connection)
+            .AddInterceptors(new FailQuestionInsertThreeTimesInterceptor()).Options;
+        await using var db = new MarginDbContext(failingOptions);
+        var ai = new DeterministicTestAiClient();
+        var service = new ChapterReviewService(db, ai, protection, Options.Create(new AiOptions { SaveRecoveryMinutes = 5 }), clock, NullLogger<ChapterReviewService>.Instance);
+        var failed = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var token = failed!.GenerationRecoveryToken!;
+
+        await using (var mutate = new MarginDbContext(options))
+        {
+            var row = await mutate.ChapterReviews.SingleAsync(x => x.Id == failed.Id, TestContext.Current.CancellationToken);
+            row.GenerationAttemptId = Guid.NewGuid();
+            await mutate.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RetryGenerationSaveAsync(owner, bookId, failed.Id, token, TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Save_recovery_rejects_an_expired_payload_without_calling_AI()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 17, 12, 0, 0, TimeSpan.Zero));
+        var protection = new EphemeralDataProtectionProvider();
+        var failingOptions = new DbContextOptionsBuilder<MarginDbContext>().UseSqlite(connection)
+            .AddInterceptors(new FailQuestionInsertThreeTimesInterceptor()).Options;
+        await using var db = new MarginDbContext(failingOptions);
+        var ai = new DeterministicTestAiClient();
+        var service = new ChapterReviewService(db, ai, protection, Options.Create(new AiOptions { SaveRecoveryMinutes = 5 }), clock, NullLogger<ChapterReviewService>.Instance);
+        var failed = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        clock.Advance(TimeSpan.FromMinutes(6));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RetryGenerationSaveAsync(owner, bookId, failed!.Id, failed.GenerationRecoveryToken!, TestContext.Current.CancellationToken));
+        Assert.Equal(1, ai.Calls);
+    }
+
+    private sealed class FailingReviewAiClient(string code) : IAiClient
+    {
+        public int Calls { get; private set; }
+        public bool IsConfigured => true;
+        public string ProviderLabel => "test";
+        public string Model => "test";
+        public Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            Calls++;
+            throw new AiProviderException(code, "provider rejected secret body");
+        }
+    }
+
+    private sealed class InvalidReviewAiClient : IAiClient
+    {
+        public int Calls { get; private set; }
+        public bool IsConfigured => true;
+        public string ProviderLabel => "test";
+        public string Model => "test";
+        public Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult("{\"questions\":[]}");
+        }
+    }
+
     private sealed class BlockingReviewAiClient : IAiClient
     {
         private readonly DeterministicTestAiClient inner = new();
@@ -185,7 +311,31 @@ public sealed class ChapterReviewServiceTests : IDisposable
             InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default) => new(ReaderExecuting(command, eventData, result));
     }
 
+    private sealed class FailQuestionInsertThreeTimesInterceptor : DbCommandInterceptor
+    {
+        private int remaining = 3;
+        private void MaybeFail(DbCommand command)
+        {
+            if (remaining > 0 && command.CommandText.Contains("INSERT INTO \"ChapterReviewQuestions\"", StringComparison.OrdinalIgnoreCase))
+            {
+                remaining--;
+                throw new TransientSaveException();
+            }
+        }
+        public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
+        { MaybeFail(command); return result; }
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData,
+            InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default) => new(ReaderExecuting(command, eventData, result));
+    }
+
     private sealed class TransientSaveException : DbException;
+
+    private sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset current = now;
+        public override DateTimeOffset GetUtcNow() => current;
+        public void Advance(TimeSpan duration) => current = current.Add(duration);
+    }
 
     public void Dispose() => connection.Dispose();
 }

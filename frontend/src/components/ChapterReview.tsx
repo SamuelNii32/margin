@@ -1,12 +1,12 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { continueChapterReview, retryChapterReview, saveReviewQuestionDraft, saveReviewSummaryDraft, startChapterReview, submitReviewQuestion, submitReviewSummary } from '../api'
+import { continueChapterReview, retryChapterReview, retryChapterReviewSave, saveReviewQuestionDraft, saveReviewSummaryDraft, startChapterReview, submitReviewQuestion, submitReviewSummary } from '../api'
 import type { BookDetail, Chapter, ChapterReview } from '../types'
 
 const PdfPreview = lazy(() => import('./PdfPreview'))
 
-interface Props { book: BookDetail; chapter: Chapter; onBack: () => void; onContinue: () => void; onSplit: () => void }
+interface Props { book: BookDetail; chapter: Chapter; onBack: () => void; onContents: () => void; onContinue: () => void; onSplit: () => void }
 
-export function ChapterReview({ book, chapter, onBack, onContinue, onSplit }: Props) {
+export function ChapterReview({ book, chapter, onBack, onContents, onContinue, onSplit }: Props) {
   const [review, setReview] = useState<ChapterReview>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -87,16 +87,26 @@ export function ChapterReview({ book, chapter, onBack, onContinue, onSplit }: Pr
     finally { setBusy(false) }
   }
 
-  if (busy && !review) return <main className="review-page"><p className="eyebrow">Chapter review</p><h1>Preparing your review…</h1></main>
-  if (!review) return <main className="review-page"><p className="inline-error" role="alert">{error || 'This review is unavailable.'}</p>{tooLarge && <p>This review needs the complete section text. Margin will keep the source intact if you divide it into smaller reading sections.</p>}<div className="practice-actions">{tooLarge && <button className="primary" onClick={onSplit}>Split into smaller reading sections</button>}<button className="secondary-button" onClick={onBack}>Back to reading</button></div></main>
-  if (review.generationStatus === 'failed') return <main className="review-page"><p className="eyebrow">Chapter review</p><h1>Review preparation failed</h1><p>{review.generationFailure}</p><button className="primary" onClick={() => { setBusy(true); void retryChapterReview(book.id, chapter.id, review.id, crypto.randomUUID()).then(applyReview).catch(reason => setError(reason instanceof Error ? reason.message : 'Could not retry this review.')).finally(() => setBusy(false)) }}>{busy ? 'Trying again…' : 'Try again'}</button><button className="text-button" onClick={onBack}>Back to reading</button></main>
+  const navigation = <nav className="review-navigation" aria-label="Chapter review navigation"><button className="text-button" onClick={onContents}>Back to contents</button><button className="text-button" onClick={onBack}>Back to reading</button></nav>
+  if (busy && !review) return <main className="review-page">{navigation}<p className="eyebrow">Chapter review</p><h1>Preparing your review…</h1><p>Margin is preparing questions from this section.</p></main>
+  if (!review) return <main className="review-page">{navigation}<h1>Couldn’t open this review</h1><p className="inline-error" role="alert">{error || 'This review is unavailable or was removed.'}</p>{tooLarge && <p>This review needs the complete section text. Margin will keep the source intact if you divide it into smaller reading sections.</p>}<div className="practice-actions">{tooLarge && <button className="primary" onClick={onSplit}>Split into smaller reading sections</button>}</div></main>
+  if (review.generationStatus === 'failed') {
+    const retryingSave = review.generationFailureCode === 'review_save_failed' && Boolean(review.generationRecoveryToken)
+    return <main className="review-page">{navigation}<p className="eyebrow">Chapter review</p><h1>{retryingSave ? 'Review ready to save' : 'Review preparation failed'}</h1><p role="alert">{review.generationFailure || 'Margin could not prepare this review.'}</p><p>{retryingSave ? 'Retry saving will reuse the review already prepared. It will not call the AI provider again.' : 'Retry generation will make a new AI request only when you choose it.'}</p>{error && <p className="inline-error" role="alert">{error}</p>}<button className="primary" disabled={busy} onClick={() => {
+      setBusy(true); setError('')
+      const request = retryingSave
+        ? retryChapterReviewSave(book.id, chapter.id, review.id, review.generationRecoveryToken!)
+        : retryChapterReview(book.id, chapter.id, review.id, crypto.randomUUID())
+      void request.then(applyReview).catch(reason => setError(reason instanceof Error ? reason.message : 'Could not retry this review.')).finally(() => setBusy(false))
+    }}>{busy ? (retryingSave ? 'Saving…' : 'Generating…') : (retryingSave ? 'Retry saving' : 'Retry generation')}</button></main>
+  }
 
   const showingSummary = index >= review.questions.length
   const feedback = editing ? undefined : questionFeedback ?? summaryFeedback
   const sourceLinks = (pages: number[]) => pages.length > 0 && <p className="review-source">Source: {pages.map(page => <button key={page} className="source-page" onClick={() => setPreviewPage(page)} aria-label={`Preview original PDF page ${page}`}>PDF p. {page}</button>)}</p>
 
   return <main className="review-page" aria-live="polite">
-    <header className="review-header"><button className="text-button" onClick={onBack}>Exit review</button><div><p className="eyebrow">{chapter.title}</p><h1>{chapter.kind === 'chapter' ? 'Review this chapter' : 'Review this section'}</h1></div></header>
+    {navigation}<header className="review-header"><div><p className="eyebrow">{chapter.title}</p><h1>{chapter.kind === 'chapter' ? 'Review this chapter' : 'Review this section'}</h1></div></header>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {!showingSummary && question && <section className="review-card">
       <p className="review-progress">Question {index + 1} of {review.questions.length}</p><h2>{question.prompt}</h2>

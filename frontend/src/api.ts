@@ -11,9 +11,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     refreshAfterUnauthorized: refreshSessionAfterUnauthorized,
   })
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { error?: string; code?: string; errors?: Record<string, string[]>; current?: ReadingPosition; originalSentence?: string; sourcePage?: number } | null
+    const body = await response.json().catch(() => null) as { error?: string; code?: string; errors?: Record<string, string[]>; current?: ReadingPosition; originalSentence?: string; sourcePage?: number; requiredChapterId?: string; requiredChapterTitle?: string } | null
     const validation = body?.errors ? Object.values(body.errors).flat().join(' ') : undefined
-    throw new ApiError(body?.error ?? validation ?? `Request failed (${response.status}).`, response.status, body?.current, body?.code, body?.originalSentence, body?.sourcePage)
+    throw new ApiError(body?.error ?? validation ?? `Request failed (${response.status}).`, response.status, body?.current, body?.code, body?.originalSentence, body?.sourcePage, body?.requiredChapterId, body?.requiredChapterTitle)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
@@ -25,8 +25,10 @@ export class ApiError extends Error {
   readonly code?: string
   readonly sourceSentence?: string
   readonly sourcePage?: number
-  constructor(message: string, status: number, current?: ReadingPosition, code?: string, sourceSentence?: string, sourcePage?: number) {
-    super(message); this.status = status; this.current = current; this.code = code; this.sourceSentence = sourceSentence; this.sourcePage = sourcePage
+  readonly requiredChapterId?: string
+  readonly requiredChapterTitle?: string
+  constructor(message: string, status: number, current?: ReadingPosition, code?: string, sourceSentence?: string, sourcePage?: number, requiredChapterId?: string, requiredChapterTitle?: string) {
+    super(message); this.status = status; this.current = current; this.code = code; this.sourceSentence = sourceSentence; this.sourcePage = sourcePage; this.requiredChapterId = requiredChapterId; this.requiredChapterTitle = requiredChapterTitle
   }
 }
 
@@ -86,6 +88,7 @@ export const saveReviewSummaryDraft = (bookId: string, chapterId: string, review
 export const submitReviewSummary = (bookId: string, chapterId: string, reviewId: string, text: string, submissionId: string) => request<ChapterReview>(`/api/books/${bookId}/chapters/${chapterId}/review/${reviewId}/summary/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, submissionId }) })
 export const continueChapterReview = (bookId: string, chapterId: string, reviewId: string) => request<ChapterReview>(`/api/books/${bookId}/chapters/${chapterId}/review/${reviewId}/continue-anyway`, { method: 'POST' })
 export const retryChapterReview = (bookId: string, chapterId: string, reviewId: string, requestId: string) => request<ChapterReview>(`/api/books/${bookId}/chapters/${chapterId}/review/${reviewId}/retry`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId }) })
+export const retryChapterReviewSave = (bookId: string, chapterId: string, reviewId: string, recoveryToken: string) => request<ChapterReview>(`/api/books/${bookId}/chapters/${chapterId}/review/${reviewId}/retry-save`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recoveryToken }) })
 
 export async function uploadBook(file: File, title: string): Promise<BookDetail> {
   const data = new FormData()

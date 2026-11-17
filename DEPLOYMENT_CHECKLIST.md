@@ -134,6 +134,8 @@ Render does not own the database. Keep migrations explicit and separate from dep
 
 Completed 15 November 2026: a pre-migration hosted Supabase backup was created and verified, the final three migrations were applied, all fourteen EF migration IDs were verified in order through `20261109170000_AddWrittenPracticeBatchReview`, and the migration helper confirmed that Supabase-managed schemas were not targeted. The earlier `42601` failure was caused by a missing terminator in the raw SQL of `20261108035703_GateNeedsRevisitProgression`; the corrected migration was executed successfully against isolated PostgreSQL before the hosted retry. Preserve the verified backup through the deployment acceptance window.
 
+Inspected 17 November 2026: compiled EF discovery found **15** authoritative migrations, with **14 applied** and one pending: `20261117185003_AddChapterReviewFailureRecovery`. The reviewed pending SQL SHA-256 is `534428744c29446ccb5e304e05d67759d4daa27e6bbd8450eeab11a02ab33a59`; it adds only nullable `ChapterReviews.GenerationFailureCode` and `ChapterReviews.GenerationRecoveryToken`, then records the EF history row. This migration has not been applied. It must be applied and all 15 history IDs verified before deploying an API build containing chapter-review save recovery.
+
 1. Freeze the reviewed commit and run `deploy/Build-Release.ps1`. Retain its idempotent `margin-migrations.sql` and checksums.
 2. Before touching Supabase PostgreSQL, create an off-device custom-format backup:
 
@@ -154,7 +156,7 @@ Completed 15 November 2026: a pre-migration hosted Supabase backup was created a
      -c 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId";'
    ```
 
-5. Confirm all fourteen migrations through `20261109170000_AddWrittenPracticeBatchReview` before manually deploying the API.
+5. Confirm all fifteen migrations through `20261117185003_AddChapterReviewFailureRecovery` before manually deploying the API. The API must not be deployed while the hosted database remains at fourteen migrations.
 6. Deploy the API, verify health/auth/PDF behavior using one disposable test book, then manually deploy the frontend.
 
 No local data moves automatically. For a first hosted acceptance test, use an empty hosted Margin schema plus one disposable PDF. If existing local books are later required, preserve the local database and PDFs, transform a disposable clone to the production owner UUID and Storage keys, import rows transactionally, upload matching PDF bytes directly to those private keys, and compare every table count, ID, key, size, and hash. Do not upload through the API after importing a book row.
@@ -186,6 +188,6 @@ Before moving local books or enabling normal paid AI use, record actual results 
 
 ## Missing setup and exact next action
 
-Still missing: Render workspace/repository access, all `sync: false` values, Blueprint API/dashboard validation, and the hosted acceptance matrix. The hosted database backup and migration gate is complete.
+Still missing: application of the reviewed `20261117185003_AddChapterReviewFailureRecovery` hosted migration, verification of all 15 history rows, Render workspace/repository access, all `sync: false` values, Blueprint API/dashboard validation, and the hosted acceptance matrix. The database migration is the first release gate; do not deploy the new API before it passes.
 
 The next dashboard action, only when deployment is authorized, is: **Render Dashboard → New → Blueprint → connect the private GitHub repository → select `main` containing root `render.yaml` → review the US$7.25/month plan and enter the prompted values.** Do not click Apply during this source-control step.

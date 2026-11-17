@@ -98,9 +98,9 @@ test('403 is access denied and a repeated 401 cannot create a refresh loop', asy
   assert.equal(refreshes, 1)
 })
 
-test('confirmed sign-out removes protected screens and preserves only a safe destination', () => {
-  assert.match(appSource, /setScreen\(\{ name: 'library' \}\)/)
-  assert.match(appSource, /safeDestination\(screenRef\.current\)/)
-  assert.match(appSource, /screen\.name === 'reader' \|\| screen\.name === 'review'[\s\S]*name: 'book'/)
-  assert.match(appSource, /if \(pendingDestination\) \{ setScreen\(pendingDestination\)/)
+test('confirmed sign-out removes protected screens while sign-in preserves the requested URL', () => {
+  assert.match(appSource, /if \(authStatus === 'signedOut'\) return <SignIn/)
+  assert.match(appSource, /navigate\(\{ name: 'library' \}, true\)/)
+  assert.match(appSource, /routeFromLocation\(window\.location\.pathname, window\.location\.search\)/)
+  assert.doesNotMatch(appSource, /window\.location\.href|access_token=/)
 })

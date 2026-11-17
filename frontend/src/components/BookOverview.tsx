@@ -278,12 +278,12 @@ export function BookOverview({ bookId, onBack, onRead, onVocabulary }: Props) {
       <section className="chapter-section">
         <div className="section-heading"><div><p className="eyebrow">Book structure</p><h2>Contents</h2></div>
           <div className="contents-heading-actions">
-            {!editing && book.status === 'ready' && contentsConfirmed && <details className="contents-more"><summary>More</summary><div className="contents-menu"><button onClick={() => setShowDetectExplanation(true)}>Detect again</button></div></details>}
-            {(editing || contentsConfirmed) && <button className="contents-edit" onClick={() => editing ? cancelEditing() : void beginEditing()}>{editing ? 'Cancel' : 'Edit contents'}</button>}
+            {!editing && book.status === 'ready' && contentsConfirmed && <><button className="contents-edit" onClick={() => void beginEditing()}>Edit saved contents</button><button className="text-button" onClick={() => setShowDetectExplanation(true)}>Detect chapters again</button></>}
+            {editing && <button className="contents-edit" onClick={cancelEditing}>Cancel</button>}
           </div>
         </div>
 
-        {showDetectExplanation && !editing && <div className="notice detect-explanation" role="dialog" aria-label="Detect contents again"><p><strong>Look for chapters again.</strong> Your saved contents stay unchanged until you save a replacement.</p><div><button className="text-button" onClick={() => setShowDetectExplanation(false)}>Cancel</button><button className="secondary-button" onClick={() => void beginRedetection()}>Detect again</button></div></div>}
+        {showDetectExplanation && !editing && <div className="notice detect-explanation" role="dialog" aria-label="Detect chapters again"><p><strong>Detect chapters again?</strong> Your saved contents stay unchanged until you review and save a replacement.</p><div><button className="text-button" onClick={() => setShowDetectExplanation(false)}>Cancel</button><button className="secondary-button" onClick={() => void beginRedetection()}>Detect chapters again</button></div></div>}
 
         {book.status === 'ready' && !contentsConfirmed && !editing && <div className="contents-confirmation">
           <div><p className="eyebrow">Choose how to read</p><h3>Review the chapters or start now</h3><p>Review chapters to check the detected structure before saving it, or read the full book without saving chapters.</p></div>

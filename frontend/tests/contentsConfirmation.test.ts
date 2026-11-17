@@ -12,13 +12,13 @@ test('first confirmation and later edits use distinct contents actions', () => {
     saveAction: 'Use these chapters',
   })
   assert.deepEqual(contentsUiCopy(true), {
-    editorHeading: 'Edit contents',
+    editorHeading: 'Edit saved contents',
     saveAction: 'Save changes',
   })
   assert.match(overview, /book\.status === 'ready' && !contentsConfirmed && !editing[\s\S]*Review chapters[\s\S]*Read full book/)
   assert.match(overview, /!editing \? !contentsConfirmed \? null/)
   assert.doesNotMatch(overview, /Readable fallback|Contents not confirmed|Unsaved proposal/)
-  assert.match(overview, /\(editing \|\| contentsConfirmed\) && <button className="contents-edit"[\s\S]*\{editing \? 'Cancel' : 'Edit contents'\}/)
+  assert.match(overview, />Edit saved contents<\/button>[\s\S]*>Detect chapters again<\/button>/)
   assert.doesNotMatch(overview, /Reading map|Adjust reading map|Save reading map/)
 })
 
@@ -76,8 +76,8 @@ test('re-detection creates a fresh draft only from recommended candidates', () =
   assert.match(overview, /function candidateBoundaries[\s\S]*filter\(item => item\.recommended\)[\s\S]*suggestedKind/)
   assert.match(overview, /const beginRedetection = async \(\) => \{[\s\S]*setCandidates\(\[\]\); setBoundaries\(\[\]\)[\s\S]*await loadCandidates\(true\)/)
   assert.match(overview, /if \(initializeFromDetection\) setBoundaries\(candidateBoundaries\(detected\)\)/)
-  assert.match(overview, /<summary>More<\/summary>[\s\S]*>Detect again<\/button>/)
-  assert.match(overview, /Look for chapters again\.<\/strong> Your saved contents stay unchanged until you save a replacement\./)
+  assert.doesNotMatch(overview, /<summary>More<\/summary>/)
+  assert.match(overview, /Detect chapters again\?<\/strong> Your saved contents stay unchanged until you review and save a replacement\./)
   const redetection = overview.match(/const beginRedetection = async \(\) => \{([\s\S]*?)\n  \}/)?.[1] ?? ''
   assert.doesNotMatch(redetection, /book\.chapters|replaceChapters|useContinuousReading/)
 })

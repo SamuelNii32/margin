@@ -34,3 +34,11 @@ test('oversized review responses offer section splitting instead of generic retr
   assert.match(component, /review_section_too_large/)
   assert.match(component, /Split into smaller reading sections/)
 })
+
+test('save recovery is distinct from AI generation retry', () => {
+  assert.match(component, /review_save_failed/)
+  assert.match(component, /Retry saving/)
+  assert.match(component, /It will not call the AI provider again/)
+  assert.match(component, /Retry generation/)
+  assert.match(component, /retryChapterReviewSave/)
+})

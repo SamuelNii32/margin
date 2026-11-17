@@ -130,6 +130,7 @@ public sealed class MarginDbContext(DbContextOptions<MarginDbContext> options) :
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.ProgressionGranted);
             entity.Property(x => x.GenerationStatus).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.GenerationFailureCode).HasMaxLength(64);
             entity.Property(x => x.GenerationFailure).HasMaxLength(500);
             entity.Property(x => x.SummaryPrompt).HasMaxLength(1000);
             entity.Property(x => x.SummaryGuide).HasMaxLength(4000);

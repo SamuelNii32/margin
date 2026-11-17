@@ -183,6 +183,13 @@ namespace Margin.Api.Data.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<string>("GenerationFailureCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("GenerationRecoveryToken")
+                        .HasColumnType("text");
+
                     b.Property<string>("GenerationStatus")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -710,9 +717,6 @@ namespace Margin.Api.Data.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<DateTimeOffset?>("WrittenStartedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<Guid?>("WrittenBatchAttemptId")
                         .HasColumnType("uuid");
 
@@ -735,6 +739,9 @@ namespace Margin.Api.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("WrittenStartedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 

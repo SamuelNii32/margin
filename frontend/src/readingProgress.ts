@@ -12,6 +12,7 @@ export interface LegacyStoredReadingProgress {
 }
 
 export interface ResumeTarget { chapter: Chapter; position: ReadingPosition; source: 'local' | 'server'; conflicted: boolean }
+export interface ResumePosition { position: ReadingPosition; source: 'local' | 'server'; conflicted: boolean }
 
 const introductionTitle = /^(introduction|introductory note|preface|foreword|prologue)\b/i
 
@@ -61,14 +62,18 @@ export function startChapter(book: BookDetail) {
 }
 
 export function resumeTarget(book: BookDetail, stored = readStoredProgress(book.id)): ResumeTarget | undefined {
-  const localChapter = findPositionChapter(book, stored?.position)
-  const serverChapter = findPositionChapter(book, book.position)
+  const resolved = resolveResumePosition(book.position, stored)
+  const chapter = findPositionChapter(book, resolved?.position)
+  return resolved && chapter ? { chapter, ...resolved } : undefined
+}
+
+export function resolveResumePosition(server?: ReadingPosition, stored?: StoredReadingProgress): ResumePosition | undefined {
   const pendingLocal = hasUnsyncedChanges(stored)
-  const diverged = Boolean(pendingLocal && book.position && stored?.serverUpdatedAt !== book.position.updatedAt)
-  if (localChapter && (!serverChapter || stored?.conflict || pendingLocal || newer(stored!.position, book.position!))) {
-    return { chapter: localChapter, position: stored!.position, source: 'local', conflicted: Boolean(stored?.conflict || diverged) }
+  const diverged = Boolean(pendingLocal && server && stored?.serverUpdatedAt !== server.updatedAt)
+  if (stored && (!server || stored.conflict || pendingLocal || newer(stored.position, server))) {
+    return { position: stored.position, source: 'local', conflicted: Boolean(stored.conflict || diverged) }
   }
-  if (serverChapter && book.position) return { chapter: serverChapter, position: book.position, source: 'server', conflicted: false }
+  if (server) return { position: server, source: 'server', conflicted: false }
   return undefined
 }
 

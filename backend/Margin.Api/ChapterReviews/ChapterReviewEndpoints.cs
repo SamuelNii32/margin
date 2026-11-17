@@ -13,6 +13,7 @@ public static class ChapterReviewEndpoints
         group.MapPost("/start", Start);
         group.MapGet("/{reviewId:guid}", Get);
         group.MapPost("/{reviewId:guid}/retry", Retry);
+        group.MapPost("/{reviewId:guid}/retry-save", RetrySave);
         group.MapPut("/{reviewId:guid}/questions/{questionId:guid}/draft", DraftQuestion);
         group.MapPost("/{reviewId:guid}/questions/{questionId:guid}/submit", SubmitQuestion);
         group.MapPut("/{reviewId:guid}/summary/draft", DraftSummary);
@@ -31,7 +32,16 @@ public static class ChapterReviewEndpoints
         => ToResult(await service.GetAsync(user.UserId, bookId, reviewId, ct));
 
     private static async Task<IResult> Retry(Guid bookId, Guid chapterId, Guid reviewId, StartChapterReviewRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
-        => ToResult(await service.RetryGenerationAsync(user.UserId, bookId, reviewId, request.RequestId, ct));
+    {
+        try { return ToResult(await service.RetryGenerationAsync(user.UserId, bookId, reviewId, request.RequestId, ct)); }
+        catch (ArgumentException ex) { return Results.BadRequest(new { code = "review_retry_mismatch", error = ex.Message }); }
+    }
+
+    private static async Task<IResult> RetrySave(Guid bookId, Guid chapterId, Guid reviewId, RetryChapterReviewSaveRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    {
+        try { return ToResult(await service.RetryGenerationSaveAsync(user.UserId, bookId, reviewId, request.RecoveryToken, ct)); }
+        catch (ArgumentException ex) { return Results.BadRequest(new { code = "invalid_recovery_token", error = ex.Message }); }
+    }
 
     private static async Task<IResult> DraftQuestion(Guid bookId, Guid chapterId, Guid reviewId, Guid questionId, SaveReviewDraftRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
         => ToResult(await service.SaveQuestionDraftAsync(user.UserId, bookId, reviewId, questionId, request.Text, ct));

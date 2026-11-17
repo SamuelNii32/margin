@@ -3,9 +3,13 @@ using System.Text;
 using System.Text.Json;
 using Margin.Api.Ai;
 using Margin.Api.Books;
+using Margin.Api.Configuration;
 using Margin.Api.Data;
 using Margin.Api.Domain;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace Margin.Api.ChapterReviews;
 
@@ -21,9 +25,26 @@ public sealed class ChapterReviewTooLargeException : Exception
     public ChapterReviewTooLargeException() : base("This section is too large for one review request. Split it into smaller reading sections to review it without losing source coverage.") { }
 }
 
-public sealed class ChapterReviewService(MarginDbContext db, IAiClient ai, TimeProvider clock)
+public sealed class ChapterReviewService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly MarginDbContext db;
+    private readonly IAiClient ai;
+    private readonly TimeProvider clock;
+    private readonly ILogger<ChapterReviewService> logger;
+    private readonly IDataProtector recoveryProtector;
+    private readonly AiOptions options;
+
+    public ChapterReviewService(MarginDbContext db, IAiClient ai, IDataProtectionProvider protection,
+        IOptions<AiOptions> configured, TimeProvider clock, ILogger<ChapterReviewService> logger)
+    {
+        this.db = db; this.ai = ai; this.clock = clock; this.logger = logger; options = configured.Value;
+        recoveryProtector = protection.CreateProtector("Margin.ChapterReview.GenerationSaveRecovery.v1");
+    }
+
+    public ChapterReviewService(MarginDbContext db, IAiClient ai, TimeProvider clock)
+        : this(db, ai, new EphemeralDataProtectionProvider(), Options.Create(new AiOptions()), clock,
+            NullLogger<ChapterReviewService>.Instance) { }
 
     public async Task<ChapterReviewDto?> StartAsync(Guid ownerId, Guid bookId, Guid chapterId, Guid requestId, CancellationToken ct)
     {
@@ -69,23 +90,17 @@ public sealed class ChapterReviewService(MarginDbContext db, IAiClient ai, TimeP
                 "Use every supplied paragraph as source coverage; never silently omit later text. Cite only supplied paragraph IDs.");
             var raw = await ai.CompleteStructuredAsync("chapter_review_generation", input, ct);
             var output = ParseGeneration(raw, paragraphs.Select(x => x.Id).ToHashSet());
-            review.SummaryPrompt = output.SummaryPrompt;
-            review.SummaryGuide = output.SummaryGuide;
-            var generatedQuestions = output.Questions.Select((q, index) => new ChapterReviewQuestion
-            {
-                Id = Guid.NewGuid(), ReviewId = review.Id, Order = index, Prompt = q.Prompt, AnswerGuide = q.AnswerGuide,
-                SourceParagraphIdsJson = JsonSerializer.Serialize(q.SourceParagraphIds, JsonOptions)
-            }).ToList();
-            db.ChapterReviewQuestions.AddRange(generatedQuestions);
-            review.GenerationStatus = ChapterReviewGenerationStatus.Ready;
-            review.UpdatedAt = clock.GetUtcNow();
-            await SaveChangesWithRetryAsync(ct);
+            return await PersistGenerationAsync(ownerId, bookId, review.Id, requestId, output, paragraphs, ct);
         }
         catch (Exception ex) when (ex is AiProviderException or InvalidDataException or JsonException)
         {
+            var failure = GenerationFailure(ex);
+            logger.LogWarning("Chapter review generation failed code={FailureCode} providerCode={ProviderCode}", failure.Code, (ex as AiProviderException)?.Code ?? "none");
             await db.ChapterReviews.Where(x => x.Id == review.Id).ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.GenerationStatus, ChapterReviewGenerationStatus.Failed)
-                .SetProperty(x => x.GenerationFailure, ex.Message.Length > 500 ? ex.Message[..500] : ex.Message)
+                .SetProperty(x => x.GenerationFailureCode, failure.Code)
+                .SetProperty(x => x.GenerationFailure, failure.Message)
+                .SetProperty(x => x.GenerationRecoveryToken, (string?)null)
                 .SetProperty(x => x.UpdatedAt, clock.GetUtcNow()), ct);
         }
         db.ChangeTracker.Clear();
@@ -104,10 +119,33 @@ public sealed class ChapterReviewService(MarginDbContext db, IAiClient ai, TimeP
     {
         var failed = await db.ChapterReviews.SingleOrDefaultAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId && x.GenerationStatus == ChapterReviewGenerationStatus.Failed, ct);
         if (failed is null) return await GetAsync(ownerId, bookId, reviewId, ct);
+        if (failed.GenerationFailureCode == "review_save_failed")
+            throw new ArgumentException("This review was already generated. Use Retry saving so Margin does not generate it again.");
         var chapterId = failed.ChapterSnapshotId;
         db.ChapterReviews.Remove(failed);
         await db.SaveChangesAsync(ct);
         return await StartAsync(ownerId, bookId, chapterId, requestId, ct);
+    }
+
+    public async Task<ChapterReviewDto?> RetryGenerationSaveAsync(Guid ownerId, Guid bookId, Guid reviewId, string token, CancellationToken ct)
+    {
+        GenerationRecovery payload;
+        try { payload = JsonSerializer.Deserialize<GenerationRecovery>(recoveryProtector.Unprotect(token), JsonOptions)!; }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        { throw new ArgumentException("The review save-recovery link is invalid or has expired."); }
+        if (payload is null || payload.OwnerId != ownerId || payload.BookId != bookId || payload.ReviewId != reviewId || payload.ExpiresAt < clock.GetUtcNow())
+            throw new ArgumentException("The review save-recovery link is invalid or has expired.");
+
+        var review = await db.ChapterReviews.AsNoTracking().SingleOrDefaultAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId, ct);
+        if (review is null) return null;
+        if (review.GenerationAttemptId != payload.AttemptId)
+            throw new ArgumentException("This save-recovery attempt is stale.");
+        if (review.GenerationStatus == ChapterReviewGenerationStatus.Ready) return await GetAsync(ownerId, bookId, reviewId, ct);
+        if (review.GenerationFailureCode != "review_save_failed" || review.GenerationRecoveryToken != token)
+            throw new ArgumentException("This save-recovery attempt is stale.");
+        var paragraphs = await ParagraphsForReview(review, ct);
+        _ = ValidateGeneration(payload.Output, paragraphs.Select(x => x.Id).ToHashSet());
+        return await PersistGenerationAsync(ownerId, bookId, reviewId, payload.AttemptId, payload.Output, paragraphs, ct);
     }
 
     public async Task<ChapterReviewDto?> SaveQuestionDraftAsync(Guid ownerId, Guid bookId, Guid reviewId, Guid questionId, string text, CancellationToken ct)
@@ -230,6 +268,61 @@ public sealed class ChapterReviewService(MarginDbContext db, IAiClient ai, TimeP
         await db.SaveChangesAsync(ct);
     }
 
+    private async Task<ChapterReviewDto> PersistGenerationAsync(Guid ownerId, Guid bookId, Guid reviewId, Guid attemptId,
+        ChapterReviewGenerationOutput output, IReadOnlyList<Paragraph> paragraphs, CancellationToken ct)
+    {
+        Exception? last = null;
+        for (var save = 0; save < 3; save++)
+        {
+            try
+            {
+                db.ChangeTracker.Clear();
+                var review = await Query().SingleAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId, ct);
+                if (review.GenerationAttemptId != attemptId)
+                    throw new ArgumentException("A newer chapter-review attempt replaced this generated result.");
+                if (review.GenerationStatus == ChapterReviewGenerationStatus.Ready) return Map(review, paragraphs);
+                if (review.GenerationStatus == ChapterReviewGenerationStatus.Failed && review.GenerationFailureCode != "review_save_failed")
+                    throw new ArgumentException("This recovery payload no longer matches the current review attempt.");
+
+                review.SummaryPrompt = output.SummaryPrompt;
+                review.SummaryGuide = output.SummaryGuide;
+                var generatedQuestions = output.Questions.Select((question, index) => new ChapterReviewQuestion
+                    {
+                        Id = Guid.NewGuid(), ReviewId = review.Id, Order = index, Prompt = question.Prompt, AnswerGuide = question.AnswerGuide,
+                        SourceParagraphIdsJson = JsonSerializer.Serialize(question.SourceParagraphIds, JsonOptions)
+                    }).ToArray();
+                db.ChapterReviewQuestions.AddRange(generatedQuestions);
+                review.GenerationStatus = ChapterReviewGenerationStatus.Ready;
+                review.GenerationFailureCode = review.GenerationFailure = review.GenerationRecoveryToken = null;
+                review.UpdatedAt = clock.GetUtcNow();
+                await db.SaveChangesAsync(ct);
+                db.ChangeTracker.Clear();
+                return Map(await Query().SingleAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId, ct), paragraphs);
+            }
+            catch (ArgumentException) { throw; }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                last = exception;
+                if (save < 2) await Task.Delay(75 * (save + 1), ct);
+            }
+        }
+
+        logger.LogWarning(last, "Validated chapter-review generation could not be saved. review={ReviewId} attempt={AttemptId}", reviewId, attemptId);
+        db.ChangeTracker.Clear();
+        var expires = clock.GetUtcNow().AddMinutes(Math.Clamp(options.SaveRecoveryMinutes, 5, 60));
+        var token = recoveryProtector.Protect(JsonSerializer.Serialize(new GenerationRecovery(ownerId, bookId, reviewId, attemptId, output, expires), JsonOptions));
+        await db.ChapterReviews.Where(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId
+                && x.GenerationAttemptId == attemptId && x.GenerationStatus != ChapterReviewGenerationStatus.Ready)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.GenerationStatus, ChapterReviewGenerationStatus.Failed)
+                .SetProperty(x => x.GenerationFailureCode, "review_save_failed")
+                .SetProperty(x => x.GenerationFailure, "Margin prepared this review but could not save it. Retry saving will reuse the prepared questions without calling AI again.")
+                .SetProperty(x => x.GenerationRecoveryToken, token)
+                .SetProperty(x => x.UpdatedAt, clock.GetUtcNow()), ct);
+        db.ChangeTracker.Clear();
+        return Map(await Query().SingleAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId, ct), paragraphs);
+    }
+
     private async Task SaveChangesWithRetryAsync(CancellationToken ct)
     {
         Exception? last = null;
@@ -265,9 +358,26 @@ public sealed class ChapterReviewService(MarginDbContext db, IAiClient ai, TimeP
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{chapter.Id:N}:{text}"))).ToLowerInvariant();
     }
     private static string InputHash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    private static (string Code, string Message) GenerationFailure(Exception exception)
+    {
+        if (exception is InvalidDataException or JsonException || exception is AiProviderException { Code: "ai_malformed_output" })
+            return ("review_invalid_output", "The review provider returned questions Margin could not validate. Your reading is safe; choose Try again when you are ready.");
+        return (exception is AiProviderException provider ? provider.Code : null) switch
+        {
+            "ai_timeout" => ("review_provider_timeout", "Review preparation timed out. The provider may have received the request, so Margin will not retry automatically."),
+            "ai_not_configured" => ("review_not_configured", "Chapter review AI is not configured on this server."),
+            "ai_daily_cap_reached" => ("review_daily_cap_reached", "The daily AI limit has been reached. Saved reading and drafts remain available; try again after the limit resets."),
+            "ai_rate_limited" => ("review_provider_rate_limited", "The review provider is temporarily rate limiting requests. Margin will not retry automatically."),
+            _ => ("review_provider_http_error", "The review provider rejected the request. Ask the server administrator to check the sanitized chapter-review log entry before trying again.")
+        };
+    }
     private static ChapterReviewGenerationOutput ParseGeneration(string raw, HashSet<Guid> allowed)
     {
         var output = JsonSerializer.Deserialize<ChapterReviewGenerationOutput>(raw, JsonOptions) ?? throw new InvalidDataException("Review generation returned no content.");
+        return ValidateGeneration(output, allowed);
+    }
+    private static ChapterReviewGenerationOutput ValidateGeneration(ChapterReviewGenerationOutput output, HashSet<Guid> allowed)
+    {
         if (output.Questions.Count != 3 || output.Questions.Any(x => string.IsNullOrWhiteSpace(x.Prompt) || string.IsNullOrWhiteSpace(x.AnswerGuide) || x.SourceParagraphIds.Count == 0 || x.SourceParagraphIds.Any(id => !allowed.Contains(id)))) throw new InvalidDataException("Review generation returned invalid questions.");
         if (string.IsNullOrWhiteSpace(output.SummaryPrompt) || string.IsNullOrWhiteSpace(output.SummaryGuide)) throw new InvalidDataException("Review generation returned an invalid summary prompt.");
         return output;
@@ -285,8 +395,11 @@ public sealed class ChapterReviewService(MarginDbContext db, IAiClient ai, TimeP
         static ReviewFeedbackDto Feedback(ChapterReviewAnswerStatus status, string understanding, string grammar, string sourceIds, IReadOnlyDictionary<Guid, int> pages) => new(status == ChapterReviewAnswerStatus.Understood ? "understood" : "needs_revision", understanding, grammar, ReadIds(sourceIds).Where(pages.ContainsKey).Select(id => pages[id]).Distinct().Order().ToArray());
         var questions = review.Questions.OrderBy(x => x.Order).Select(q => { var a = q.Answers.OrderBy(x => x.Revision).LastOrDefault(); return new ReviewQuestionDto(q.Id, q.Order, q.Prompt, q.DraftAnswer, a?.Response, a?.Revision, a is null ? null : Feedback(a.UnderstandingStatus, a.UnderstandingFeedback, a.GrammarFeedback, a.SourceParagraphIdsJson, pages)); }).ToArray();
         var summary = review.SummaryAttempts.OrderBy(x => x.Revision).LastOrDefault();
-        return new ChapterReviewDto(review.Id, review.BookId, review.ChapterSnapshotId, review.SectionTitle, review.Status.ToString().ToLowerInvariant(), review.GenerationStatus.ToString().ToLowerInvariant(), review.GenerationFailure, questions,
+        return new ChapterReviewDto(review.Id, review.BookId, review.ChapterSnapshotId, review.SectionTitle, review.Status.ToString().ToLowerInvariant(), review.GenerationStatus.ToString().ToLowerInvariant(), review.GenerationFailureCode, review.GenerationFailure, review.GenerationRecoveryToken, questions,
             new ReviewSummaryDto(review.SummaryPrompt, review.SummaryDraft, summary?.Response, summary?.Revision, summary is null ? null : Feedback(summary.UnderstandingStatus, summary.UnderstandingFeedback, summary.GrammarFeedback, summary.SourceParagraphIdsJson, pages)),
             review.Status == ChapterReviewStatus.NeedsRevisit || review.Status == ChapterReviewStatus.Completed, review.UpdatedAt);
     }
+
+    private sealed record GenerationRecovery(Guid OwnerId, Guid BookId, Guid ReviewId, Guid AttemptId,
+        ChapterReviewGenerationOutput Output, DateTimeOffset ExpiresAt);
 }

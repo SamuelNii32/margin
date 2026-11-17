@@ -202,7 +202,13 @@ public static class BookEndpoints
                 var previous = learning[index - 1];
                 var unlocked = await db.ChapterReviews.AnyAsync(x => x.OwnerId == user.UserId && x.BookId == bookId && x.ChapterSnapshotId == previous.Id
                     && (x.Status == ChapterReviewStatus.Completed || (x.Status == ChapterReviewStatus.NeedsRevisit && x.ProgressionGranted)), cancellationToken);
-                if (!unlocked) return Results.Json(new { error = "Complete the previous learning chapter review before opening this chapter." }, statusCode: StatusCodes.Status423Locked);
+                if (!unlocked) return Results.Json(new
+                {
+                    code = "chapter_locked",
+                    error = "Complete the previous learning chapter review before opening this chapter.",
+                    requiredChapterId = previous.Id,
+                    requiredChapterTitle = previous.Title
+                }, statusCode: StatusCodes.Status423Locked);
             }
         }
         var paragraphs = await db.Paragraphs.AsNoTracking().Where(x => x.BookId == bookId && x.ReadingOrder >= chapter.StartReadingOrder && x.ReadingOrder <= chapter.EndReadingOrder).OrderBy(x => x.ReadingOrder).ToListAsync(cancellationToken);

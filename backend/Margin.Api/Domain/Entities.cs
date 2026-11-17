@@ -118,7 +118,9 @@ public sealed class ChapterReview
     public bool ProgressionGranted { get; set; }
     public ChapterReviewGenerationStatus GenerationStatus { get; set; } = ChapterReviewGenerationStatus.Pending;
     public Guid? GenerationAttemptId { get; set; }
+    public string? GenerationFailureCode { get; set; }
     public string? GenerationFailure { get; set; }
+    public string? GenerationRecoveryToken { get; set; }
     public required string SummaryPrompt { get; set; }
     public required string SummaryGuide { get; set; }
     public string? SummaryDraft { get; set; }

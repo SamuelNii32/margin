@@ -141,6 +141,9 @@ public sealed class ChapterContentsEndpointTests
         Assert.Equal(System.Net.HttpStatusCode.Locked, laterLearning.StatusCode);
         var locked = await laterLearning.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
         Assert.Contains("previous learning chapter review", locked.GetProperty("error").GetString());
+        Assert.Equal("chapter_locked", locked.GetProperty("code").GetString());
+        Assert.Equal(seeded.FirstLearningId, locked.GetProperty("requiredChapterId").GetGuid());
+        Assert.False(string.IsNullOrWhiteSpace(locked.GetProperty("requiredChapterTitle").GetString()));
 
         await factory.CompleteReviewAsync(seeded.BookId, seeded.FirstLearningId);
         using var unlockedLater = await client.GetAsync(
