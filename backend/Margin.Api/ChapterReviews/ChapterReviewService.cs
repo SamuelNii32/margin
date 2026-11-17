@@ -92,10 +92,12 @@ public sealed class ChapterReviewService
             var output = ParseGeneration(raw, paragraphs.Select(x => x.Id).ToHashSet());
             return await PersistGenerationAsync(ownerId, bookId, review.Id, requestId, output, paragraphs, ct);
         }
-        catch (Exception ex) when (ex is AiProviderException or InvalidDataException or JsonException)
+        catch (Exception ex) when (ex is AiProviderException or ReviewGenerationValidationException or InvalidDataException or JsonException)
         {
             var failure = GenerationFailure(ex);
-            logger.LogWarning("Chapter review generation failed code={FailureCode} providerCode={ProviderCode}", failure.Code, (ex as AiProviderException)?.Code ?? "none");
+            logger.LogWarning(
+                "Chapter review generation failed code={FailureCode} providerCode={ProviderCode} validationReason={ValidationReason}",
+                failure.Code, (ex as AiProviderException)?.Code ?? "none", GenerationValidationReason(ex));
             await db.ChapterReviews.Where(x => x.Id == review.Id).ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.GenerationStatus, ChapterReviewGenerationStatus.Failed)
                 .SetProperty(x => x.GenerationFailureCode, failure.Code)
@@ -360,7 +362,8 @@ public sealed class ChapterReviewService
     private static string InputHash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
     private static (string Code, string Message) GenerationFailure(Exception exception)
     {
-        if (exception is InvalidDataException or JsonException || exception is AiProviderException { Code: "ai_malformed_output" })
+        if (exception is ReviewGenerationValidationException or InvalidDataException or JsonException
+            || exception is AiProviderException { Code: "ai_malformed_output" })
             return ("review_invalid_output", "The review provider returned questions Margin could not validate. Your reading is safe; choose Try again when you are ready.");
         return (exception is AiProviderException provider ? provider.Code : null) switch
         {
@@ -371,15 +374,35 @@ public sealed class ChapterReviewService
             _ => ("review_provider_http_error", "The review provider rejected the request. Ask the server administrator to check the sanitized chapter-review log entry before trying again.")
         };
     }
+    private static string GenerationValidationReason(Exception exception) => exception switch
+    {
+        ReviewGenerationValidationException validation => validation.Reason,
+        JsonException => "invalid_json",
+        AiProviderException { Code: "ai_malformed_output" } => "provider_envelope_missing_content",
+        _ => "none"
+    };
     private static ChapterReviewGenerationOutput ParseGeneration(string raw, HashSet<Guid> allowed)
     {
-        var output = JsonSerializer.Deserialize<ChapterReviewGenerationOutput>(raw, JsonOptions) ?? throw new InvalidDataException("Review generation returned no content.");
+        var output = JsonSerializer.Deserialize<ChapterReviewGenerationOutput>(raw, JsonOptions)
+            ?? throw new ReviewGenerationValidationException("missing_content");
         return ValidateGeneration(output, allowed);
     }
     private static ChapterReviewGenerationOutput ValidateGeneration(ChapterReviewGenerationOutput output, HashSet<Guid> allowed)
     {
-        if (output.Questions.Count != 3 || output.Questions.Any(x => string.IsNullOrWhiteSpace(x.Prompt) || string.IsNullOrWhiteSpace(x.AnswerGuide) || x.SourceParagraphIds.Count == 0 || x.SourceParagraphIds.Any(id => !allowed.Contains(id)))) throw new InvalidDataException("Review generation returned invalid questions.");
-        if (string.IsNullOrWhiteSpace(output.SummaryPrompt) || string.IsNullOrWhiteSpace(output.SummaryGuide)) throw new InvalidDataException("Review generation returned an invalid summary prompt.");
+        if (output.Questions is null) throw new ReviewGenerationValidationException("missing_questions");
+        if (output.Questions.Count != 3) throw new ReviewGenerationValidationException("wrong_question_count");
+        foreach (var question in output.Questions)
+        {
+            if (question is null) throw new ReviewGenerationValidationException("missing_question");
+            if (string.IsNullOrWhiteSpace(question.Prompt)) throw new ReviewGenerationValidationException("empty_question_prompt");
+            if (string.IsNullOrWhiteSpace(question.AnswerGuide)) throw new ReviewGenerationValidationException("empty_answer_guide");
+            if (question.SourceParagraphIds is null || question.SourceParagraphIds.Count == 0)
+                throw new ReviewGenerationValidationException("missing_source_paragraph_ids");
+            if (question.SourceParagraphIds.Any(id => !allowed.Contains(id)))
+                throw new ReviewGenerationValidationException("unknown_source_paragraph_id");
+        }
+        if (string.IsNullOrWhiteSpace(output.SummaryPrompt)) throw new ReviewGenerationValidationException("empty_summary_prompt");
+        if (string.IsNullOrWhiteSpace(output.SummaryGuide)) throw new ReviewGenerationValidationException("empty_summary_guide");
         return output;
     }
     private static ChapterReviewAssessmentOutput ParseAssessment(string raw, HashSet<Guid> allowed)
@@ -402,4 +425,9 @@ public sealed class ChapterReviewService
 
     private sealed record GenerationRecovery(Guid OwnerId, Guid BookId, Guid ReviewId, Guid AttemptId,
         ChapterReviewGenerationOutput Output, DateTimeOffset ExpiresAt);
+
+    private sealed class ReviewGenerationValidationException(string reason) : Exception
+    {
+        public string Reason { get; } = reason;
+    }
 }

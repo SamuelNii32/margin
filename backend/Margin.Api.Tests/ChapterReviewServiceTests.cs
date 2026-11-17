@@ -6,10 +6,12 @@ using Microsoft.Data.Sqlite;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Margin.Api.Configuration;
 using System.Data.Common;
+using System.Text.Json;
 
 namespace Margin.Api.Tests;
 
@@ -152,14 +154,16 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("ai_provider_error", "review_provider_http_error")]
-    [InlineData("ai_timeout", "review_provider_timeout")]
-    [InlineData("ai_malformed_output", "review_invalid_output")]
-    public async Task Generation_failures_are_specific_cached_and_never_retried_automatically(string providerCode, string expectedCode)
+    [InlineData("ai_provider_error", "review_provider_http_error", "none")]
+    [InlineData("ai_timeout", "review_provider_timeout", "none")]
+    [InlineData("ai_malformed_output", "review_invalid_output", "provider_envelope_missing_content")]
+    public async Task Generation_failures_are_specific_cached_and_never_retried_automatically(
+        string providerCode, string expectedCode, string expectedValidationReason)
     {
         await using var db = new MarginDbContext(options);
         var ai = new FailingReviewAiClient(providerCode);
-        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var logger = new RecordingLogger<ChapterReviewService>();
+        var service = new ChapterReviewService(db, ai, new EphemeralDataProtectionProvider(), Options.Create(new AiOptions()), TimeProvider.System, logger);
         var first = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
         var reopened = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
 
@@ -168,6 +172,8 @@ public sealed class ChapterReviewServiceTests : IDisposable
         Assert.Equal(first.Id, reopened!.Id);
         Assert.Equal(1, ai.Calls);
         Assert.DoesNotContain("provider rejected secret body", first.GenerationFailure ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(logger.Messages, message => message.Contains($"validationReason={expectedValidationReason}", StringComparison.Ordinal));
+        Assert.DoesNotContain(logger.Messages, message => message.Contains("provider rejected secret body", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -178,6 +184,31 @@ public sealed class ChapterReviewServiceTests : IDisposable
         var service = new ChapterReviewService(db, ai, TimeProvider.System);
         var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
         Assert.Equal("review_invalid_output", review!.GenerationFailureCode);
+        Assert.Equal(1, ai.Calls);
+    }
+
+    [Theory]
+    [InlineData("invalid_json", "invalid_json")]
+    [InlineData("wrong_question_count", "wrong_question_count")]
+    [InlineData("empty_question_prompt", "empty_question_prompt")]
+    [InlineData("empty_answer_guide", "empty_answer_guide")]
+    [InlineData("missing_source_paragraph_ids", "missing_source_paragraph_ids")]
+    [InlineData("unknown_source_paragraph_id", "unknown_source_paragraph_id")]
+    [InlineData("empty_summary_prompt", "empty_summary_prompt")]
+    [InlineData("empty_summary_guide", "empty_summary_guide")]
+    public async Task Generation_validation_logs_only_a_fixed_reason_code(string scenario, string expectedReason)
+    {
+        await using var db = new MarginDbContext(options);
+        var ai = new StaticReviewAiClient(InvalidGeneration(scenario));
+        var logger = new RecordingLogger<ChapterReviewService>();
+        var service = new ChapterReviewService(db, ai, new EphemeralDataProtectionProvider(), Options.Create(new AiOptions()), TimeProvider.System, logger);
+
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        Assert.Equal("review_invalid_output", review!.GenerationFailureCode);
+        var log = Assert.Single(logger.Messages, message => message.Contains("Chapter review generation failed", StringComparison.Ordinal));
+        Assert.Contains($"validationReason={expectedReason}", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("SENSITIVE_GENERATED_TEXT", log, StringComparison.Ordinal);
         Assert.Equal(1, ai.Calls);
     }
 
@@ -273,6 +304,39 @@ public sealed class ChapterReviewServiceTests : IDisposable
         }
     }
 
+    private string InvalidGeneration(string scenario)
+    {
+        if (scenario == "invalid_json") return "{";
+        var questions = paragraphIds.Select((id, index) => new GeneratedReviewQuestion(
+            $"SENSITIVE_GENERATED_TEXT question {index + 1}", $"Guide {index + 1}", [id])).ToArray();
+        var output = new ChapterReviewGenerationOutput(questions, "Summarise the section.", "Include the central idea.");
+        output = scenario switch
+        {
+            "wrong_question_count" => output with { Questions = questions.Take(2).ToArray() },
+            "empty_question_prompt" => output with { Questions = [questions[0] with { Prompt = " " }, questions[1], questions[2]] },
+            "empty_answer_guide" => output with { Questions = [questions[0] with { AnswerGuide = " " }, questions[1], questions[2]] },
+            "missing_source_paragraph_ids" => output with { Questions = [questions[0] with { SourceParagraphIds = [] }, questions[1], questions[2]] },
+            "unknown_source_paragraph_id" => output with { Questions = [questions[0] with { SourceParagraphIds = [Guid.NewGuid()] }, questions[1], questions[2]] },
+            "empty_summary_prompt" => output with { SummaryPrompt = " " },
+            "empty_summary_guide" => output with { SummaryGuide = " " },
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+        };
+        return JsonSerializer.Serialize(output);
+    }
+
+    private sealed class StaticReviewAiClient(string output) : IAiClient
+    {
+        public int Calls { get; private set; }
+        public bool IsConfigured => true;
+        public string ProviderLabel => "test";
+        public string Model => "test";
+        public Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(output);
+        }
+    }
+
     private sealed class BlockingReviewAiClient : IAiClient
     {
         private readonly DeterministicTestAiClient inner = new();
@@ -335,6 +399,15 @@ public sealed class ChapterReviewServiceTests : IDisposable
         private DateTimeOffset current = now;
         public override DateTimeOffset GetUtcNow() => current;
         public void Advance(TimeSpan duration) => current = current.Add(duration);
+    }
+
+    private sealed class RecordingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
     }
 
     public void Dispose() => connection.Dispose();
