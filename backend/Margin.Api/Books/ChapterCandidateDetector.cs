@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Margin.Api.Domain;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
 using UglyToad.PdfPig.Outline;
 
 namespace Margin.Api.Books;
@@ -16,17 +17,25 @@ public sealed partial class ChapterCandidateDetector
         var bookmarks = new List<BookmarkStructure>();
         if (document.TryGetBookmarks(out var outline))
             Flatten(outline.Roots, 0, null, bookmarks);
-        return Detect(paragraphs, bookmarks, RunningMarginDetector.Detect(paragraphs));
+        return Detect(paragraphs, bookmarks, RunningMarginDetector.Detect(paragraphs),
+            FindVisualHeadings(document, paragraphs));
     }
 
     // Public to make the structure classifier testable with clearly synthetic book fixtures.
     public IReadOnlyList<ChapterCandidateDto> Detect(IReadOnlyList<Paragraph> paragraphs, IReadOnlyList<BookmarkStructure> bookmarks)
-        => Detect(paragraphs, bookmarks, new HashSet<Guid>());
+        => Detect(paragraphs, bookmarks, new HashSet<Guid>(), []);
 
     public IReadOnlyList<ChapterCandidateDto> Detect(
         IReadOnlyList<Paragraph> paragraphs,
         IReadOnlyList<BookmarkStructure> bookmarks,
         IReadOnlySet<Guid> runningMarginParagraphIds)
+        => Detect(paragraphs, bookmarks, runningMarginParagraphIds, []);
+
+    private IReadOnlyList<ChapterCandidateDto> Detect(
+        IReadOnlyList<Paragraph> paragraphs,
+        IReadOnlyList<BookmarkStructure> bookmarks,
+        IReadOnlySet<Guid> runningMarginParagraphIds,
+        IReadOnlyList<VisualHeading> visualHeadings)
     {
         if (paragraphs.Count == 0) return [];
         var candidates = new Dictionary<Guid, RawCandidate>();
@@ -34,15 +43,20 @@ public sealed partial class ChapterCandidateDetector
         var frontMatterBranches = ExpandBookmarkBranches(validBookmarks,
             title => FrontMatterHeading().IsMatch(title) || AmbiguousOpeningHeading().IsMatch(title));
         var backMatterBranches = ExpandBookmarkBranches(validBookmarks, title => BackMatterHeading().IsMatch(title));
+        var embeddedNumberedHeadings = FindEmbeddedNumberedHeadings(paragraphs, runningMarginParagraphIds);
+        var hasTextChapterSequence = paragraphs.Count(x => !runningMarginParagraphIds.Contains(x.Id)
+                && IsStructuredChapterHeading(CleanTitle(x.Text), x)) >= 2
+            || embeddedNumberedHeadings.Count >= 2;
         var hasExplicitChapterSequence = validBookmarks.Count(x => IsChapterHeading(CleanTitle(x.Title))) >= 2
-            || paragraphs.Count(x => !runningMarginParagraphIds.Contains(x.Id) && IsStructuredChapterHeading(CleanTitle(x.Text), x)) >= 2;
+            || hasTextChapterSequence;
+        var contents = FindContentsEvidence(paragraphs);
 
         if (validBookmarks.Count > 0)
         {
             var peerCounts = validBookmarks.GroupBy(x => x.Level).ToDictionary(x => x.Key, x => x.Count());
             foreach (var bookmark in validBookmarks)
             {
-                var paragraph = FindBookmarkParagraph(paragraphs, bookmark.Title, bookmark.PageNumber);
+                var paragraph = FindBookmarkParagraph(paragraphs, bookmark.Title, bookmark.PageNumber, contents);
                 if (paragraph is null) continue;
                 var parentKey = bookmark.ParentTitle is null ? null : Normalize(bookmark.ParentTitle);
                 var classification = Classify(bookmark.Title, paragraph.ReadingOrder, paragraphs.Count, bookmark.HasChildren,
@@ -58,7 +72,9 @@ public sealed partial class ChapterCandidateDetector
         // Bookmarks are often incomplete. Supplement their mapped boundaries conservatively: source headings
         // fill structural gaps, while contents entries provide corroborating titles rather than peer candidates.
         var bookmarkCandidates = candidates.Values.Where(x => x.Source == "PDF bookmark").ToList();
-        var contents = FindContentsEvidence(paragraphs);
+        AddEmbeddedNumberedCandidates(candidates, embeddedNumberedHeadings);
+        AddVisualHeadingCandidates(candidates, visualHeadings, paragraphs, hasExplicitChapterSequence,
+            hasTextChapterSequence && bookmarkCandidates.Count == 0 && contents is null, contents);
         AddHeadingCandidates(paragraphs, candidates, bookmarkCandidates, contents, hasExplicitChapterSequence, runningMarginParagraphIds);
         AddContentsMatches(paragraphs, candidates, bookmarkCandidates, contents, hasExplicitChapterSequence, runningMarginParagraphIds);
 
@@ -80,6 +96,171 @@ public sealed partial class ChapterCandidateDetector
                 candidate.ParentTitle, candidate.Confidence, candidate.Reason, candidate.Recommended,
                 Preview(candidate.Paragraph.Text), Preview(ending.Text));
         }).ToList();
+    }
+
+    private static IReadOnlyList<VisualHeading> FindVisualHeadings(
+        PdfDocument document,
+        IReadOnlyList<Paragraph> paragraphs)
+    {
+        var lines = new List<VisualLine>();
+        for (var pageNumber = 1; pageNumber <= document.NumberOfPages; pageNumber++)
+        {
+            var letters = document.GetPage(pageNumber).Letters.Where(x => !string.IsNullOrEmpty(x.Value)).ToList();
+            var pageLines = new List<List<Letter>>();
+            foreach (var letter in letters.OrderByDescending(x => x.StartBaseLine.Y).ThenBy(x => x.StartBaseLine.X))
+            {
+                var tolerance = Math.Max(2, letter.PointSize * .35);
+                var line = pageLines.FirstOrDefault(candidate =>
+                    Math.Abs(candidate.Average(x => x.StartBaseLine.Y) - letter.StartBaseLine.Y) <= tolerance);
+                if (line is null) pageLines.Add([letter]); else line.Add(letter);
+            }
+
+            foreach (var line in pageLines)
+            {
+                var text = VisualLineText(line);
+                if (!string.IsNullOrWhiteSpace(text))
+                    lines.Add(new VisualLine(pageNumber, CleanTitle(text), line.Average(x => x.PointSize),
+                        line.Average(x => x.StartBaseLine.Y)));
+            }
+        }
+
+        var bodySizes = lines.Where(x => x.Title.Count(char.IsLetter) >= 25).Select(x => x.PointSize).Order().ToList();
+        if (bodySizes.Count == 0) return [];
+        var bodySize = bodySizes[bodySizes.Count / 2];
+        var prominent = lines.Where(x => x.Title.Length is >= 3 and <= 120
+                && x.Title.Count(char.IsLetter) >= 4
+                && x.PointSize >= bodySize + 1.5
+                && x.PointSize >= bodySize * 1.12
+                && !PageNumberAtMargin().IsMatch(x.Title))
+            .ToList();
+        var explicitSizes = prominent.Where(x => NamedChapterHeading().IsMatch(x.Title)
+                || BareNumberedHeading().IsMatch(x.Title)
+                || VisualNumberedLabelHeading().IsMatch(x.Title))
+            .Select(x => x.PointSize).Order().ToList();
+        var structuralSize = explicitSizes.Count == 0 ? bodySize + 1.5 : explicitSizes[explicitSizes.Count / 2];
+        var repeatedTitles = prominent.GroupBy(x => Normalize(x.Title), StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var mapped = new List<VisualHeading>();
+        foreach (var line in prominent.Where(x => !repeatedTitles.Contains(Normalize(x.Title))))
+        {
+            var normalized = Normalize(line.Title);
+            var paragraph = paragraphs.FirstOrDefault(x => x.PageNumber == line.PageNumber
+                && Normalize(x.Text).Contains(normalized, StringComparison.Ordinal));
+            if (paragraph is null) continue;
+            mapped.Add(new VisualHeading(line.Title, line.PointSize, line.Y, paragraph,
+                line.PointSize >= structuralSize - .5));
+        }
+
+        // If adjacent display lines were reconstructed into one paragraph, the line nearest the
+        // substantive prose is the usable boundary; earlier lines are usually part labels/subtitles.
+        return mapped.GroupBy(x => x.Paragraph.Id)
+            .Select(group => group.OrderBy(x => x.Y).First())
+            .ToList();
+    }
+
+    private static string VisualLineText(IReadOnlyList<Letter> line)
+    {
+        var builder = new System.Text.StringBuilder();
+        Letter? previous = null;
+        foreach (var letter in line.OrderBy(x => x.StartBaseLine.X))
+        {
+            if (previous is not null && !char.IsWhiteSpace(previous.Value[^1]) && !char.IsWhiteSpace(letter.Value[0]))
+            {
+                var gap = letter.StartBaseLine.X - previous.EndBaseLine.X;
+                if (gap > Math.Max(1, previous.Width * .45)) builder.Append(' ');
+            }
+            builder.Append(letter.Value);
+            previous = letter;
+        }
+        return builder.ToString();
+    }
+
+    private static void AddVisualHeadingCandidates(
+        IDictionary<Guid, RawCandidate> candidates,
+        IReadOnlyList<VisualHeading> headings,
+        IReadOnlyList<Paragraph> paragraphs,
+        bool hasExplicitChapterSequence,
+        bool canTrustGenericChapterTypography,
+        ContentsEvidence? contents)
+    {
+        var firstPage = paragraphs.Min(x => x.PageNumber);
+        var openingVisuals = headings.Where(x => x.Paragraph.PageNumber == firstPage).ToList();
+        var openingDisplay = openingVisuals.Count >= 2
+            && !paragraphs.Any(x => x.PageNumber == firstPage && LooksLikeSubstantiveProse(x));
+        foreach (var heading in headings)
+        {
+            if (contents is not null && heading.Paragraph.ReadingOrder >= contents.Heading.ReadingOrder
+                && heading.Paragraph.ReadingOrder <= contents.EndReadingOrder) continue;
+            var classification = Classify(heading.Title, heading.Paragraph.ReadingOrder, paragraphs.Count,
+                false, headings.Count, false, null, hasExplicitChapterSequence, false, false);
+            if (openingDisplay && heading.Paragraph.PageNumber == firstPage)
+                classification = new(ReadingSectionKind.FrontMatter, CandidateConfidence.High,
+                    "This visually prominent line is part of the opening title display.", true);
+            else if (classification.Kind == ReadingSectionKind.Chapter && contents is not null
+                && contents.Entries.Any(entry => ComparableTitle(Normalize(entry))
+                    .Equals(ComparableTitle(Normalize(heading.Title)), StringComparison.Ordinal)))
+                classification = heading.Paragraph.PageNumber <= Math.Max(2, (int)Math.Floor(paragraphs[^1].PageNumber * .1))
+                    ? new(ReadingSectionKind.FrontMatter, CandidateConfidence.Medium,
+                        "This visually prominent heading is listed in the opening contents and occurs before the main body.", true)
+                    : new(ReadingSectionKind.Chapter, CandidateConfidence.Medium,
+                        "This visually prominent source heading is explicitly listed in the document's contents.", true);
+            else if (classification.Kind == ReadingSectionKind.Chapter && !IsChapterHeading(heading.Title))
+                classification = canTrustGenericChapterTypography && heading.MatchesChapterScale
+                    ? new(ReadingSectionKind.Chapter, CandidateConfidence.Medium,
+                        "A visually prominent standalone heading matches the document's chapter typography.", true)
+                    : new(ReadingSectionKind.Chapter, CandidateConfidence.Low,
+                        "This visually prominent heading may be an internal subsection; verify before including it.", false);
+            Add(candidates, new RawCandidate(heading.Title, heading.Paragraph, "PDF typography", 0, null,
+                classification.Kind, classification.Confidence, classification.Reason, classification.Recommended,
+                Priority(classification.Confidence, false) + 2, IsChapterHeading(heading.Title)));
+        }
+    }
+
+    private static IReadOnlyList<EmbeddedHeading> FindEmbeddedNumberedHeadings(
+        IReadOnlyList<Paragraph> paragraphs,
+        IReadOnlySet<Guid> runningMarginParagraphIds)
+    {
+        var found = new List<EmbeddedHeading>();
+        foreach (var paragraph in paragraphs.Where(x => !runningMarginParagraphIds.Contains(x.Id)))
+        {
+            var match = EmbeddedNumberedLabelHeading().Match(paragraph.Text);
+            if (!match.Success || !int.TryParse(match.Groups["number"].Value, out var number)) continue;
+            found.Add(new EmbeddedHeading(
+                CleanTitle($"{match.Groups["label"].Value} {number}: {match.Groups["title"].Value}"),
+                match.Groups["label"].Value, number, paragraph));
+        }
+
+        // Require a repeated label and a contiguous sequence. A lone "Lesson N:"-shaped
+        // reference in prose is not enough structural evidence.
+        var sequence = found.GroupBy(x => x.Label, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.GroupBy(x => x.Number)
+                .Select(numberGroup => numberGroup.OrderBy(x => x.Paragraph.ReadingOrder).First())
+                .OrderBy(x => x.Number).ToList())
+            .Where(group => group.Count >= 2
+                && !group.Zip(group.Skip(1), (left, right) => right.Number - left.Number).Any(gap => gap > 1))
+            .OrderByDescending(group => group.Count)
+            .FirstOrDefault();
+        if (sequence is null) return [];
+        return sequence.GroupBy(x => x.Number)
+            .Select(group => group.OrderBy(x => x.Paragraph.ReadingOrder).First())
+            .OrderBy(x => x.Paragraph.ReadingOrder)
+            .ToList();
+    }
+
+    private static void AddEmbeddedNumberedCandidates(
+        IDictionary<Guid, RawCandidate> candidates,
+        IReadOnlyList<EmbeddedHeading> headings)
+    {
+        foreach (var heading in headings)
+        {
+            Add(candidates, new RawCandidate(heading.Title, heading.Paragraph, "Detected numbered heading", 0, null,
+                ReadingSectionKind.Chapter, CandidateConfidence.High,
+                "The extracted text contains an explicit numbered-label heading in a consistent sequence.", true,
+                Priority(CandidateConfidence.High, false), true));
+        }
     }
 
     private static void Flatten(IReadOnlyList<BookmarkNode> nodes, int level, string? parentTitle, ICollection<BookmarkStructure> result)
@@ -108,6 +289,17 @@ public sealed partial class ChapterCandidateDetector
             .ToList();
         var standalone = possible.Where(x => !IsStrongHeading(CleanTitle(x.Text), x)).ToList();
         var standaloneCount = HasDistributedStandaloneStructure(standalone, paragraphs) ? standalone.Count : 0;
+        var repeatedGenericRanges = standalone
+            .GroupBy(x => Normalize(CleanTitle(x.Text)), StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Select(x => x.PageNumber).Order().ToList())
+            .Where(pages => pages[^1] - pages[0] <= 6)
+            .Select(pages => (First: pages[0], Last: pages[^1]))
+            .ToList();
+        var firstPageNumber = paragraphs.Min(x => x.PageNumber);
+        var firstPageGenericHeadings = standalone.Where(x => x.PageNumber == firstPageNumber).ToList();
+        var firstPageIsDisplayMatter = firstPageGenericHeadings.Count >= 2
+            && !paragraphs.Any(x => x.PageNumber == firstPageNumber && LooksLikeSubstantiveProse(x));
         var chapterAnchors = bookmarkCandidates
             .Where(x => x.Kind == ReadingSectionKind.Chapter && x.Recommended)
             .OrderBy(x => x.Paragraph.ReadingOrder)
@@ -117,15 +309,33 @@ public sealed partial class ChapterCandidateDetector
             var title = CleanTitle(paragraph.Text);
             var strongHeading = IsStrongHeading(title, paragraph);
             var enclosingBackMatter = IsInsideBackMatter(paragraph, bookmarkCandidates);
+            var openingDisplayMatter = !strongHeading && firstPageIsDisplayMatter && paragraph.PageNumber == firstPageNumber;
             if (IsContentsMention(paragraph, title, paragraphs, contents)) continue;
             if (OverlapsBookmarkBoundary(paragraph, title, bookmarkCandidates)) continue;
+            // Diagram keys and recurring callouts can look exactly like short all-caps headings. If a
+            // generic label repeats, suppress the whole nearby label cluster rather than promoting each
+            // word to a learning chapter.
+            if (!strongHeading
+                && title.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 2
+                && repeatedGenericRanges.Any(range =>
+                    paragraph.PageNumber >= range.First && paragraph.PageNumber <= range.Last)) continue;
             if (!strongHeading && !ShouldFillStructuralGap(paragraph, paragraphs, chapterAnchors)) continue;
             if (!enclosingBackMatter && BareNumberedHeading().IsMatch(title) && !NamedChapterHeading().IsMatch(title)
                 && !ShouldFillStructuralGap(paragraph, paragraphs, chapterAnchors)) continue;
 
             var structuralPeers = strongHeading ? 0 : standaloneCount;
             var classification = Classify(title, paragraph.ReadingOrder, paragraphs.Count, false, structuralPeers, false, null,
-                hasExplicitChapterSequence, false, enclosingBackMatter);
+                hasExplicitChapterSequence, openingDisplayMatter, enclosingBackMatter);
+            if (openingDisplayMatter)
+                classification = new(ReadingSectionKind.FrontMatter, CandidateConfidence.High,
+                    "This heading is on the opening title display, so it remains front matter rather than a learning chapter.", true);
+            else if (contents is not null
+                && classification.Kind == ReadingSectionKind.Chapter
+                && !IsChapterHeading(title)
+                && !contents.Entries.Any(entry => ComparableTitle(Normalize(entry))
+                    .Equals(ComparableTitle(Normalize(title)), StringComparison.Ordinal)))
+                classification = new(ReadingSectionKind.Chapter, CandidateConfidence.Low,
+                    "A readable contents map exists, but it does not corroborate this heading-shaped line.", false);
             Add(candidates, new RawCandidate(title, paragraph, "Detected heading", 0, null, classification.Kind,
                 classification.Confidence, classification.Reason, classification.Recommended,
                 Priority(classification.Confidence, false), IsChapterHeading(title)));
@@ -145,10 +355,14 @@ public sealed partial class ChapterCandidateDetector
             return new(ReadingSectionKind.Part, CandidateConfidence.High, "The heading explicitly identifies a part or section.", true);
         if (IsChapterHeading(clean))
             return new(ReadingSectionKind.Chapter, CandidateConfidence.High, "The heading explicitly identifies a numbered or named chapter.", true);
+        if (AboutAuthorHeading().IsMatch(clean) && relativePosition < .25)
+            return new(ReadingSectionKind.FrontMatter, CandidateConfidence.High, "This author information occurs before the main reading sections.", true);
         if (BackMatterHeading().IsMatch(clean) || (AcknowledgementsHeading().IsMatch(clean) && relativePosition > .65))
             return new(ReadingSectionKind.BackMatter, CandidateConfidence.High, "The heading is conventionally used for material after the main chapters.", true);
         if (AmbiguousOpeningHeading().IsMatch(clean))
             return new(ReadingSectionKind.FrontMatter, CandidateConfidence.Medium, "This opening is often front matter, but some books treat it as a chapter; verify the classification.", true);
+        if (ConclusionHeading().IsMatch(clean))
+            return new(ReadingSectionKind.Chapter, CandidateConfidence.High, "The heading explicitly identifies the book's conclusion.", true);
         if (FrontMatterHeading().IsMatch(clean) || (AcknowledgementsHeading().IsMatch(clean) && relativePosition < .35))
             return new(ReadingSectionKind.FrontMatter, CandidateConfidence.High, "The heading and its source position indicate front matter.", true);
         if (!string.IsNullOrWhiteSpace(parentTitle) && BackMatterHeading().IsMatch(CleanTitle(parentTitle)))
@@ -168,16 +382,35 @@ public sealed partial class ChapterCandidateDetector
             fromBookmark ? "This leaf bookmark may be a chapter, but the document provides limited structural evidence." : "This looks like a heading, but the document provides limited structural evidence.", false);
     }
 
-    private static Paragraph? FindBookmarkParagraph(IReadOnlyList<Paragraph> paragraphs, string title, int pageNumber)
+    private static Paragraph? FindBookmarkParagraph(
+        IReadOnlyList<Paragraph> paragraphs,
+        string title,
+        int pageNumber,
+        ContentsEvidence? contents)
     {
         var normalizedTitle = Normalize(title);
-        var nearby = paragraphs.Where(x => x.PageNumber >= pageNumber && x.PageNumber <= pageNumber + 1).ToList();
-        if (nearby.Count == 0) return null;
-        return nearby.FirstOrDefault(x => Normalize(x.Text).Equals(normalizedTitle, StringComparison.Ordinal))
-            ?? nearby.FirstOrDefault(x => Normalize(x.Text).StartsWith(normalizedTitle, StringComparison.Ordinal))
-            ?? nearby.FirstOrDefault(x => Normalize(x.Text).Contains(normalizedTitle, StringComparison.Ordinal))
-            ?? nearby[0];
+        var sourceParagraphs = contents is null
+            ? paragraphs
+            : paragraphs.Where(x => x.ReadingOrder < contents.Heading.ReadingOrder
+                || x.ReadingOrder > contents.EndReadingOrder).ToList();
+        var nearby = sourceParagraphs.Where(x => x.PageNumber >= pageNumber && x.PageNumber <= pageNumber + 1).ToList();
+        var local = BestTitleMatch(nearby, normalizedTitle);
+        if (local is not null) return local;
+
+        // Some PDFs have stale or offset bookmark destinations. Resolve a textual match globally rather
+        // than attaching the bookmark to an unrelated paragraph near the bad destination.
+        return BestTitleMatch(sourceParagraphs, normalizedTitle);
     }
+
+    private static Paragraph? BestTitleMatch(IEnumerable<Paragraph> source, string normalizedTitle)
+        => source.Select(paragraph => (Paragraph: paragraph, Text: Normalize(paragraph.Text)))
+            .Where(item => TitlesOverlap(ComparableTitle(item.Text), ComparableTitle(normalizedTitle)))
+            .OrderBy(item => Math.Abs(ComparableTitle(item.Text).Length - ComparableTitle(normalizedTitle).Length))
+            .ThenBy(item => item.Text.Length)
+            .Select(item => item.Paragraph)
+            .FirstOrDefault();
+
+    private static string ComparableTitle(string value) => LeadingArticle().Replace(value, string.Empty);
 
     private static void AddContentsMatches(
         IReadOnlyList<Paragraph> paragraphs,
@@ -191,16 +424,24 @@ public sealed partial class ChapterCandidateDetector
         foreach (var title in contents.Entries)
         {
             var normalized = Normalize(title);
-            var match = paragraphs.FirstOrDefault(x => x.ReadingOrder > contents.EndReadingOrder
-                && (!runningMarginParagraphIds.Contains(x.Id)
-                    || IsProtectedStructuralHeading(CleanTitle(x.Text))
-                    || IsPossibleFirstOpening(x, paragraphs))
+            var eligible = paragraphs.Where(x => x.ReadingOrder > contents.EndReadingOrder
                 && !ContentsEntry().IsMatch(x.Text.Trim())
-                && Normalize(x.Text).StartsWith(normalized, StringComparison.Ordinal));
+                && (Normalize(x.Text).StartsWith(normalized, StringComparison.Ordinal) || x.Text.Length <= 140));
+            var match = BestTitleMatch(eligible, normalized);
             if (match is null) continue;
             if (OverlapsBookmarkBoundary(match, title, bookmarkCandidates)) continue;
+            if (candidates.Values.Any(candidate => candidate.Recommended
+                && ComparableTitle(Normalize(candidate.Title))
+                    .Equals(ComparableTitle(normalized), StringComparison.Ordinal))) continue;
             var classification = Classify(title, match.ReadingOrder, paragraphs.Count, false, contents.Entries.Count, false, null,
                 hasExplicitChapterSequence, false, false);
+            if (classification.Kind == ReadingSectionKind.Chapter && !classification.Recommended)
+                classification = new(ReadingSectionKind.Chapter, CandidateConfidence.Medium,
+                    "This source heading is explicitly listed in the document's contents.", true);
+            if (classification.Kind == ReadingSectionKind.Chapter
+                && match.PageNumber <= Math.Max(2, (int)Math.Floor(paragraphs[^1].PageNumber * .1)))
+                classification = new(ReadingSectionKind.FrontMatter, CandidateConfidence.Medium,
+                    "This unnumbered contents entry occurs before the main body; verify the front-matter classification.", true);
             Add(candidates, new RawCandidate(title, match, "Contents", 0, null, classification.Kind,
                 classification.Confidence, "Matched a contents entry to extracted text; verify the proposed boundary.",
                 classification.Recommended, Priority(classification.Confidence, false) + 1, IsChapterHeading(title)));
@@ -215,10 +456,10 @@ public sealed partial class ChapterCandidateDetector
         var contentsWindow = paragraphs.Where(x => x.ReadingOrder >= heading.ReadingOrder
                 && x.PageNumber <= heading.PageNumber + 10).ToList();
         var parsed = contentsWindow
-            .Select(x => (Paragraph: x, Match: ContentsEntry().Match(x.Text.Trim())))
-            .Where(x => x.Match.Success)
+            .SelectMany(x => ContentsInlineEntry().Matches(x.Text.Trim()).Cast<Match>()
+                .Select(match => (Paragraph: x, Match: match)))
             .ToList();
-        var entries = parsed.Select(x => CleanTitle(x.Match.Groups["title"].Value))
+        var entries = parsed.Select(x => CleanContentsTitle(x.Match.Groups["title"].Value))
             .Where(x => x.Length is >= 3 and <= 120)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -344,7 +585,10 @@ public sealed partial class ChapterCandidateDetector
     }
 
     private static bool IsStrongHeading(string title, Paragraph paragraph) =>
-        NonNumericStrongHeading().IsMatch(title) || IsStructuredChapterHeading(title, paragraph);
+        (PartHeading().IsMatch(title)
+            && (ExactPartHeading().IsMatch(title) || LooksLikeStandaloneHeading(title, paragraph)))
+        || ExactConventionalHeading().IsMatch(title)
+        || IsStructuredChapterHeading(title, paragraph);
 
     private static bool IsStructuredChapterHeading(string title, Paragraph paragraph) =>
         NamedChapterHeading().IsMatch(title)
@@ -376,11 +620,71 @@ public sealed partial class ChapterCandidateDetector
         IReadOnlyList<Paragraph> paragraphs,
         bool hasExplicitChapterSequence)
     {
-        if (!hasExplicitChapterSequence) return ordered.ToList();
         var refined = new List<RawCandidate>(ordered.Count);
         for (var index = 0; index < ordered.Count; index++)
         {
             var candidate = ordered[index];
+            var previous = index > 0 ? ordered[index - 1] : null;
+            var immediateNext = index + 1 < ordered.Count ? ordered[index + 1] : null;
+            var nextExplicitIndex = Enumerable.Range(index + 1, ordered.Count - index - 1)
+                .FirstOrDefault(position => ordered[position].ExplicitChapter, -1);
+            if (!candidate.ExplicitChapter
+                && candidate.Kind is ReadingSectionKind.Part or ReadingSectionKind.Chapter
+                && nextExplicitIndex > index + 1
+                && ordered[nextExplicitIndex].Paragraph.PageNumber - candidate.Paragraph.PageNumber is >= 0 and <= 1
+                && ordered.Skip(index + 1).Take(nextExplicitIndex - index - 1)
+                    .All(item => !item.ExplicitChapter && item.Paragraph.PageNumber == candidate.Paragraph.PageNumber)
+                && !paragraphs.Any(paragraph => paragraph.ReadingOrder > candidate.Paragraph.ReadingOrder
+                    && paragraph.ReadingOrder < ordered[nextExplicitIndex].Paragraph.ReadingOrder
+                    && LooksLikeSubstantiveProse(paragraph)
+                    && !ordered.Any(item => item.Paragraph.Id == paragraph.Id)))
+            {
+                // A part display is commonly split into a short label and a subtitle before the first
+                // numbered chapter. Keep one container boundary, using the first line as its title.
+                refined.Add(candidate with
+                {
+                    Kind = ReadingSectionKind.Part,
+                    Confidence = CandidateConfidence.High,
+                    Recommended = true,
+                    Reason = "This heading begins a multi-line part display immediately before the next chapter."
+                });
+                index = nextExplicitIndex - 1;
+                continue;
+            }
+            if (!candidate.ExplicitChapter
+                && candidate.Kind == ReadingSectionKind.Chapter
+                && previous?.Kind == ReadingSectionKind.Part
+                && previous.Paragraph.PageNumber == candidate.Paragraph.PageNumber
+                && immediateNext?.Kind == ReadingSectionKind.Chapter
+                && immediateNext.Paragraph.PageNumber == candidate.Paragraph.PageNumber
+                && !paragraphs.Any(x => x.ReadingOrder > previous.Paragraph.ReadingOrder
+                    && x.ReadingOrder < immediateNext.Paragraph.ReadingOrder
+                    && LooksLikeSubstantiveProse(x)))
+            {
+                // A part title is often split into "Part One" and a subtitle immediately before the
+                // first real chapter. Keep the explicit part as the container and avoid a duplicate,
+                // review-gated boundary for its subtitle.
+                continue;
+            }
+            var enclosingPart = ordered.Take(index).LastOrDefault(x => x.Kind == ReadingSectionKind.Part);
+            if (!candidate.ExplicitChapter
+                && candidate.Kind == ReadingSectionKind.Chapter
+                && !candidate.Recommended
+                && enclosingPart?.Paragraph.PageNumber == candidate.Paragraph.PageNumber
+                && HasSubstantiveContentAfter(candidate.Paragraph, paragraphs))
+            {
+                candidate = candidate with
+                {
+                    Confidence = CandidateConfidence.Medium,
+                    Recommended = true,
+                    Reason = "This standalone heading begins substantive reading immediately beneath a part container."
+                };
+            }
+            if (!hasExplicitChapterSequence)
+            {
+                refined.Add(candidate);
+                continue;
+            }
             var next = ordered.Skip(index + 1).FirstOrDefault(x => x.ExplicitChapter);
             var chapterBefore = ordered.Take(index).Any(x => x.ExplicitChapter);
             IReadOnlyList<Paragraph> interveningParagraphs = next is null
@@ -451,9 +755,14 @@ public sealed partial class ChapterCandidateDetector
 
     private static string Normalize(string value) => NonAlphaNumeric().Replace(value.ToLowerInvariant(), " ").Trim();
     private static string CleanTitle(string value) => Space().Replace(value.Trim(), " ").Trim('.', '·', '-', '–', '—', ' ');
+    private static string CleanContentsTitle(string value) =>
+        CleanTitle(ContentsHeadingPrefix().Replace(value.Trim(), string.Empty));
     private static string Preview(string value) => value.Length <= 150 ? value : value[..147] + "…";
     private sealed record Classification(ReadingSectionKind Kind, CandidateConfidence Confidence, string Reason, bool Recommended);
     private sealed record ContentsEvidence(Paragraph Heading, int EndReadingOrder, IReadOnlyList<string> Entries);
+    private sealed record EmbeddedHeading(string Title, string Label, int Number, Paragraph Paragraph);
+    private sealed record VisualLine(int PageNumber, string Title, double PointSize, double Y);
+    private sealed record VisualHeading(string Title, double PointSize, double Y, Paragraph Paragraph, bool MatchesChapterScale);
     private sealed record RawCandidate(string Title, Paragraph Paragraph, string Source, int Level, string? ParentTitle,
         ReadingSectionKind Kind, CandidateConfidence Confidence, string Reason, bool Recommended, int Priority, bool ExplicitChapter);
 
@@ -461,9 +770,9 @@ public sealed partial class ChapterCandidateDetector
     private static partial Regex NamedChapterHeading();
     [GeneratedRegex(@"^(?:\d+|[ivxlcdm]+)[\s.:\p{Pd}]+(?<title>\p{L}.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex BareNumberedHeading();
-    [GeneratedRegex(@"^(?:(?:chapter|part|section|book)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|title page\b|copyright\b|dedication\b|epigraph\b|table of contents\b|contents\b|foreword\b|preface\b|prologue\b|introduction\b|epilogue\b|afterword\b|appendix\b|notes$|endnotes\b|bibliography\b|references$|index$|glossary\b|further reading\b|about the author\b|acknowledg(?:e)?ments\b)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:chapter\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|title page\b|copyright\b|dedication\b|epigraph\b|table of contents\b|contents\b|foreword\b|preface\b|prologue\b|introduction\b|epilogue\b|afterword\b|appendix\b|notes$|endnotes\b|bibliography\b|references$|index$|glossary\b|further reading\b|about the author\b|acknowledg(?:e)?ments\b)", RegexOptions.IgnoreCase)]
     private static partial Regex NonNumericStrongHeading();
-    [GeneratedRegex(@"^(?:table\s+of\s+contents|contents)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:table\s+of\s+contents|contents|index)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ContentsStartHeading();
 
     [GeneratedRegex(@"(?:^\s*\d+\b|\b\d+\s*[,.:;\p{Pd}]?\s*$)")]
@@ -473,22 +782,40 @@ public sealed partial class ChapterCandidateDetector
     private static partial Regex ChapterHeading();
     [GeneratedRegex(@"^(?:part|section|book)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b", RegexOptions.IgnoreCase)]
     private static partial Regex PartHeading();
+    [GeneratedRegex(@"^(?:part|section|book)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)$", RegexOptions.IgnoreCase)]
+    private static partial Regex ExactPartHeading();
+    [GeneratedRegex(@"(?<![\p{L}\p{N}])(?<label>\p{L}{3,20})\s+(?<number>[1-9]\d*)\s*:\s*(?<title>.+?)(?=\s+(?:TM\b|--\s*\p{L}))", RegexOptions.IgnoreCase)]
+    private static partial Regex EmbeddedNumberedLabelHeading();
+    [GeneratedRegex(@"^\p{L}{3,20}\s+[1-9]\d*\s*:", RegexOptions.IgnoreCase)]
+    private static partial Regex VisualNumberedLabelHeading();
     [GeneratedRegex(@"^(?:title page|copyright|dedication|epigraph|table of contents|contents|foreword|preface)\b", RegexOptions.IgnoreCase)]
     private static partial Regex FrontMatterHeading();
+    [GeneratedRegex(@"^(?:title page|copyright|dedication|epigraph|table of contents|contents|foreword|preface|prologue|introduction|epilogue|afterword|appendix(?:\s+[a-z0-9]+)?|notes|endnotes|bibliography|references|index|glossary|further reading|about the author|acknowledg(?:e)?ments)$", RegexOptions.IgnoreCase)]
+    private static partial Regex ExactConventionalHeading();
     [GeneratedRegex(@"^(?:introduction|prologue)\b", RegexOptions.IgnoreCase)]
     private static partial Regex AmbiguousOpeningHeading();
+    [GeneratedRegex(@"^conclusion\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ConclusionHeading();
     [GeneratedRegex(@"^(?:epilogue|afterword|appendix|notes|endnotes|bibliography|references|index|glossary|further reading|about the author|contributors)\b", RegexOptions.IgnoreCase)]
     private static partial Regex BackMatterHeading();
+    [GeneratedRegex(@"^about the author\b", RegexOptions.IgnoreCase)]
+    private static partial Regex AboutAuthorHeading();
     [GeneratedRegex(@"^acknowledg(?:e)?ments\b", RegexOptions.IgnoreCase)]
     private static partial Regex AcknowledgementsHeading();
     [GeneratedRegex(@"^(?:(?:chapter|part|section|book)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|(?:\d+|[ivxlcdm]+)[\s.:—-]+\p{L}|title page\b|copyright\b|dedication\b|epigraph\b|table of contents\b|contents$|foreword\b|preface\b|prologue\b|introduction\b|epilogue\b|afterword\b|appendix\b|notes$|endnotes\b|bibliography\b|references$|index$|glossary\b|further reading\b|about the author\b|acknowledg(?:e)?ments\b)", RegexOptions.IgnoreCase)]
     private static partial Regex StrongHeading();
-    [GeneratedRegex(@"^(table\s+of\s+contents|contents)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(table\s+of\s+contents|contents|index)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ContentsHeading();
     [GeneratedRegex(@"^(?<title>.+?)(?:\.{2,}|\s+)(?<page>\d{1,4})$")]
     private static partial Regex ContentsEntry();
+    [GeneratedRegex(@"(?<title>.{3,120}?)\s*\.{2,}\s*(?<page>\d{1,4})(?=\s|$)")]
+    private static partial Regex ContentsInlineEntry();
+    [GeneratedRegex(@"^(?:table\s+of\s+contents|contents|index)\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex ContentsHeadingPrefix();
     [GeneratedRegex(@"[^\p{L}\p{N}]+")]
     private static partial Regex NonAlphaNumeric();
+    [GeneratedRegex(@"^(?:a|an|the)\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex LeadingArticle();
     [GeneratedRegex(@"\s+")]
     private static partial Regex Space();
 }

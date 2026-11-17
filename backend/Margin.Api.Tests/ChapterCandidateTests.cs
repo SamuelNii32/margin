@@ -333,6 +333,170 @@ public sealed class ChapterCandidateTests
         Assert.Equal(ReadingSectionKind.FrontMatter, introduction.SuggestedKind);
     }
 
+    [Fact]
+    public void Seven_habits_shape_keeps_display_matter_and_parts_out_of_learning_chapters()
+    {
+        var paragraphs = Paragraphs(
+            (1, "THE SEVEN HABITS OF HIGHLY EFFECTIVE PEOPLE"), (1, "Stephen R. Covey"),
+            (2, "This endorsement describes the value of the book in a complete sentence."),
+            (6, "Part One"), (6, "Paradigms and Principles"), (6, "INSIDE-OUT"),
+            (7, "The first substantive learning section begins with explanatory prose."),
+            (31, "Part Two"),
+            (31, "Private Victory Habit 1: Be Proactive -- Principles of Personal Vision followed by opening prose."),
+            (37, "Part two: But what we are causing to happen is very good, for we are better managing and reducing"),
+            (37, "Part three: Therefore, business is better than ever"),
+            (45, "Habit 2: Begin with the End in Mind TM Opening prose follows the title."),
+            (58, "GUIDANCE"), (59, "WISDOM"), (59, "POWER"), (60, "WISDOM"), (62, "GUIDANCE"),
+            (73, "An exercise ends here. Habit 3: Put First Things First TM -- Principles of Personal Management."),
+            (91, "Part Three"), (147, "Part Four -- RENEWAL"));
+
+        var candidates = new ChapterCandidateDetector().Detect(paragraphs, []);
+
+        Assert.All(candidates.Where(x => x.StartPage == 1), candidate =>
+            Assert.Equal(ReadingSectionKind.FrontMatter, candidate.SuggestedKind));
+        Assert.Contains(candidates, x => x.Title == "Part One" && x.SuggestedKind == ReadingSectionKind.Part);
+        Assert.DoesNotContain(candidates, x => x.Title == "Paradigms and Principles");
+        var firstLearning = Assert.Single(candidates, x => x.Title == "INSIDE-OUT");
+        Assert.Equal(ReadingSectionKind.Chapter, firstLearning.SuggestedKind);
+        Assert.Equal(new[] { "Habit 1: Be Proactive", "Habit 2: Begin with the End in Mind", "Habit 3: Put First Things First" },
+            candidates.Where(x => x.Title.StartsWith("Habit ", StringComparison.Ordinal)).Select(x => x.Title));
+        Assert.All(candidates.Where(x => x.Title.StartsWith("Habit ", StringComparison.Ordinal)), candidate =>
+            Assert.Equal(ReadingSectionKind.Chapter, candidate.SuggestedKind));
+        Assert.DoesNotContain(candidates, x => x.Title.StartsWith("Part two:", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(candidates, x => x.Title.StartsWith("Part three:", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(candidates, x => x.Title is "WISDOM" or "GUIDANCE" or "POWER");
+    }
+
+    [Fact]
+    public void Opening_display_matter_never_requires_review_but_first_learning_chapter_does()
+    {
+        var paragraphs = Paragraphs(
+            (1, "THE SEVEN HABITS OF HIGHLY EFFECTIVE PEOPLE"), (1, "Stephen R. Covey"),
+            (6, "Part One"), (6, "Paradigms and Principles"), (6, "INSIDE-OUT"),
+            (7, "The first substantive learning section begins with explanatory prose."),
+            (31, "Part Two"), (32, "PRIVATE VICTORY"),
+            (33, "A later substantive learning section begins here with explanatory prose."));
+        var candidates = new ChapterCandidateDetector().Detect(paragraphs, []);
+
+        var mapped = candidates.Select((candidate, order) => new Chapter
+        {
+            Id = Guid.NewGuid(), BookId = paragraphs[0].BookId, Order = order, Title = candidate.Title,
+            Kind = candidate.SuggestedKind, IsFrontMatter = candidate.SuggestedKind == ReadingSectionKind.FrontMatter,
+            StartParagraphId = candidate.StartParagraphId, StartReadingOrder = candidate.StartReadingOrder,
+            EndReadingOrder = candidate.StartReadingOrder
+        }).ToList();
+
+        Assert.All(mapped.Where(x => x.StartReadingOrder <= 1), chapter => Assert.False(ChapterProgression.RequiresReview(chapter)));
+        Assert.True(ChapterProgression.RequiresReview(Assert.Single(mapped, x => x.Title == "INSIDE-OUT")));
+    }
+
+    [Fact]
+    public void Embedded_numbered_label_sequence_is_general_and_not_tied_to_habit_titles()
+    {
+        var paragraphs = Paragraphs(
+            (5, "Course outline Lesson 1: Foundations -- Opening ideas followed by prose."),
+            (6, "The first lesson contains substantive explanatory text."),
+            (12, "Lesson 2: Practice TM More explanatory prose follows the title."),
+            (13, "The second lesson contains substantive explanatory text."));
+
+        var candidates = new ChapterCandidateDetector().Detect(paragraphs, []);
+
+        Assert.Equal(new[] { "Lesson 1: Foundations", "Lesson 2: Practice" },
+            candidates.Where(item => item.Recommended).Select(item => item.Title));
+        Assert.All(candidates.Where(item => item.Recommended), item =>
+            Assert.Equal(ReadingSectionKind.Chapter, item.SuggestedKind));
+    }
+
+    [Fact]
+    public void Readable_compact_contents_page_maps_exact_titles_to_source_starts()
+    {
+        var paragraphs = Paragraphs(
+            (3, "Index First Principles........................ 10 Second Chances........................ 20"),
+            (4, "A short publisher note follows the contents page."),
+            (10, "First Principles This chapter begins with substantive explanatory prose for the reader."),
+            (11, "The first chapter continues with enough ordinary prose to establish its body."),
+            (20, "Second Chances This chapter begins with another substantive discussion for the reader."),
+            (21, "The second chapter continues with enough ordinary prose to establish its body."));
+
+        var candidates = new ChapterCandidateDetector().Detect(paragraphs, []);
+
+        Assert.Contains(candidates, item => item.Title == "First Principles" && item.StartPage == 10 && item.Recommended);
+        Assert.Contains(candidates, item => item.Title == "Second Chances" && item.StartPage == 20 && item.Recommended);
+        Assert.DoesNotContain(candidates, item => item.StartPage == 3);
+    }
+
+    [Fact]
+    public void Stale_bookmark_destination_uses_a_textual_match_and_never_an_unrelated_paragraph()
+    {
+        var paragraphs = Paragraphs(
+            (2, "Publisher information appears here."),
+            (6, "Contents Introduction: My Story........................ 8"),
+            (8, "Introduction"), (8, "My Story"),
+            (9, "The introduction begins with substantive prose."));
+        var bookmarks = new[]
+        {
+            new BookmarkStructure("Introduction: My Story", 2, 0, false, null),
+            new BookmarkStructure("Epigraph", 2, 0, false, null)
+        };
+
+        var candidates = new ChapterCandidateDetector().Detect(paragraphs, bookmarks);
+        var introduction = Assert.Single(candidates, item => item.Title == "Introduction: My Story");
+
+        Assert.Equal(8, introduction.StartPage);
+        Assert.DoesNotContain(candidates, item => item.Title == "Epigraph");
+    }
+
+    [Fact]
+    public void Split_part_label_and_subtitle_form_one_container_before_a_numbered_chapter()
+    {
+        var paragraphs = Paragraphs(
+            (10, "Part One"), (10, "Foundations"),
+            (11, "Chapter 1 A Beginning"), (12, "The chapter begins with substantive prose."),
+            (20, "Conclusion: What Endures"), (21, "The conclusion contains substantive prose."));
+
+        var candidates = new ChapterCandidateDetector().Detect(paragraphs, []);
+
+        var part = Assert.Single(candidates, item => item.StartPage == 10);
+        Assert.Equal("Part One", part.Title);
+        Assert.Equal(ReadingSectionKind.Part, part.SuggestedKind);
+        Assert.True(part.Recommended);
+        Assert.DoesNotContain(candidates, item => item.Title == "Foundations");
+        Assert.Contains(candidates, item => item.Title == "Conclusion: What Endures"
+            && item.SuggestedKind == ReadingSectionKind.Chapter && item.Recommended);
+    }
+
+    [Fact]
+    public void Real_short_all_caps_chapter_survives_a_nearby_repeated_label_cluster()
+    {
+        var paragraphs = Paragraphs(
+            (5, "OPENING IDEAS"), (6, "This opening chapter contains substantive prose for the reader."),
+            (11, "WISDOM"), (12, "A NEW BEGINNING"),
+            (12, "This real chapter begins here and continues with substantive explanatory prose."),
+            (13, "WISDOM"), (14, "GUIDANCE"), (15, "POWER"), (15, "GUIDANCE"),
+            (24, "FINAL REFLECTIONS"), (25, "This final chapter also contains substantive explanatory prose."));
+
+        var candidates = new ChapterCandidateDetector().Detect(paragraphs, []);
+
+        Assert.Contains(candidates, item => item.Title == "A NEW BEGINNING"
+            && item.SuggestedKind == ReadingSectionKind.Chapter && item.Recommended);
+        Assert.DoesNotContain(candidates, item => item.Title is "WISDOM" or "GUIDANCE" or "POWER");
+    }
+
+    [Fact]
+    public void Standalone_part_is_a_container_but_prose_beginning_with_part_two_is_not_structure()
+    {
+        var paragraphs = Paragraphs(
+            (20, "Part Two"), (20, "PUBLIC PRACTICE"),
+            (21, "Part Two: what we are causing to happen is useful because the team is learning quickly"),
+            (22, "The surrounding discussion continues as ordinary prose."),
+            (30, "A REAL CHAPTER"), (31, "This chapter contains substantive explanatory prose."));
+
+        var candidates = new ChapterCandidateDetector().Detect(paragraphs, []);
+
+        Assert.Contains(candidates, item => item.Title == "Part Two" && item.SuggestedKind == ReadingSectionKind.Part);
+        Assert.DoesNotContain(candidates, item => item.Title.StartsWith("Part Two:", StringComparison.Ordinal));
+    }
+
     private static IReadOnlyList<Paragraph> Paragraphs(params (int Page, string Text)[] source)
     {
         var bookId = Guid.NewGuid();
