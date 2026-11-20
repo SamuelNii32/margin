@@ -57,6 +57,43 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Reopening_and_reloading_a_completed_review_returns_all_saved_feedback_without_AI_calls()
+    {
+        var ai = new DeterministicTestAiClient();
+        Guid reviewId;
+        await using (var db = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(db, ai, TimeProvider.System);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            foreach (var item in review!.Questions)
+                review = await service.SubmitQuestionAsync(owner, bookId, review.Id, item.Id,
+                    new($"Saved answer for question {item.Order + 1} about practice and progress.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+            review = await service.SubmitSummaryAsync(owner, bookId, review.Id,
+                new("Saved summary connecting practice with lasting progress.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+            Assert.Equal("completed", review!.Status);
+            reviewId = review.Id;
+        }
+
+        var callsAfterCompletion = ai.Calls;
+        await using var reloadedDb = new MarginDbContext(options);
+        var reloadedService = new ChapterReviewService(reloadedDb, ai, TimeProvider.System);
+        var reopened = await reloadedService.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var reloaded = await reloadedService.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
+
+        Assert.Equal(callsAfterCompletion, ai.Calls);
+        Assert.Equal(reviewId, reopened!.Id);
+        Assert.Equal("completed", reloaded!.Status);
+        Assert.Equal(3, reloaded.Questions.Count);
+        Assert.All(reloaded.Questions, question =>
+        {
+            Assert.NotEmpty(question.SubmittedText!);
+            Assert.NotNull(question.Feedback);
+        });
+        Assert.NotEmpty(reloaded.Summary.SubmittedText!);
+        Assert.NotNull(reloaded.Summary.Feedback);
+    }
+
+    [Fact]
     public async Task Needs_revision_can_continue_anyway_without_losing_other_answers()
     {
         var ai = new DeterministicTestAiClient();

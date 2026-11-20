@@ -3,14 +3,17 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 const component = readFileSync(new URL('../src/components/ChapterReview.tsx', import.meta.url), 'utf8')
+const completed = readFileSync(new URL('../src/components/CompletedChapterReview.tsx', import.meta.url), 'utf8')
+const feedback = readFileSync(new URL('../src/components/ChapterReviewFeedback.tsx', import.meta.url), 'utf8')
 const reader = readFileSync(new URL('../src/components/Reader.tsx', import.meta.url), 'utf8')
 const service = readFileSync(new URL('../../backend/Margin.Api/ChapterReviews/ChapterReviewService.cs', import.meta.url), 'utf8')
+const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
 
 test('chapter review presents three questions, summary, drafts, feedback, and revision actions', () => {
   assert.match(component, /Question \{index \+ 1\} of \{review\.questions\.length\}/)
   assert.match(component, /Summary/)
-  assert.match(component, /You wrote/)
-  assert.match(component, /Margin’s feedback/)
+  assert.match(feedback, /You wrote/)
+  assert.match(feedback, /Margin’s feedback/)
   assert.match(component, /Revise answer/)
   assert.match(component, /Continue anyway/)
   assert.match(component, /saveReviewQuestionDraft/)
@@ -48,4 +51,22 @@ test('failed generation remains cached until the learner explicitly retries', ()
   assert.match(component, /retryChapterReview\(book\.id, chapter\.id, review\.id, crypto\.randomUUID\(\)\)/)
   assert.match(service, /if \(existing is not null\)/)
   assert.match(service, /return Map\(existing, paragraphs\)/)
+})
+
+test('completed reviews show every persisted question and summary without an AI action', () => {
+  assert.match(component, /review\.status === 'completed'/)
+  assert.match(completed, /review\.questions\.map/)
+  assert.match(completed, /review\.summary\.submittedText/)
+  assert.match(completed, /Back to contents/)
+  assert.match(completed, /Continue reading/)
+  assert.doesNotMatch(completed, /submitReview|retryChapterReview|startChapterReview/)
+  assert.match(feedback, /You wrote/)
+  assert.match(feedback, /Margin’s feedback/)
+  assert.match(feedback, /review-source-separator/)
+})
+
+test('completed review remains a single readable phone column with reachable actions', () => {
+  assert.match(styles, /\.review-completed-item \{[^}]*display: grid/)
+  assert.match(styles, /@media \(max-width: 600px\)[\s\S]*\.review-completed-actions \{[^}]*flex-direction: column-reverse/)
+  assert.match(styles, /\.review-completed-actions \.primary, \.review-completed-actions \.secondary-button \{ width: 100%/)
 })

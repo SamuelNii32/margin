@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { continueChapterReview, retryChapterReview, retryChapterReviewSave, saveReviewQuestionDraft, saveReviewSummaryDraft, startChapterReview, submitReviewQuestion, submitReviewSummary } from '../api'
 import type { BookDetail, Chapter, ChapterReview } from '../types'
+import { ChapterReviewFeedback } from './ChapterReviewFeedback'
+import { CompletedChapterReview } from './CompletedChapterReview'
 
 const PdfPreview = lazy(() => import('./PdfPreview'))
 
@@ -101,20 +103,24 @@ export function ChapterReview({ book, chapter, onBack, onContents, onContinue, o
     }}>{busy ? (retryingSave ? 'Saving…' : 'Generating…') : (retryingSave ? 'Retry saving' : 'Retry generation')}</button></main>
   }
 
+  if (review.status === 'completed') return <>
+    <CompletedChapterReview chapter={chapter} review={review} onContents={onContents} onContinue={onContinue} onPreviewPage={setPreviewPage} />
+    {previewPage !== null && <Suspense fallback={<div className="pdf-preview-loading">Loading PDF…</div>}><PdfPreview bookId={book.id} initialPage={previewPage} onClose={() => setPreviewPage(null)} /></Suspense>}
+  </>
+
   const showingSummary = index >= review.questions.length
   const feedback = editing ? undefined : questionFeedback ?? summaryFeedback
-  const sourceLinks = (pages: number[]) => pages.length > 0 && <p className="review-source">Source: {pages.map(page => <button key={page} className="source-page" onClick={() => setPreviewPage(page)} aria-label={`Preview original PDF page ${page}`}>PDF p. {page}</button>)}</p>
 
   return <main className="review-page" aria-live="polite">
     {navigation}<header className="review-header"><div><p className="eyebrow">{chapter.title}</p><h1>{chapter.kind === 'chapter' ? 'Review this chapter' : 'Review this section'}</h1></div></header>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {!showingSummary && question && <section className="review-card">
       <p className="review-progress">Question {index + 1} of {review.questions.length}</p><h2>{question.prompt}</h2>
-      {feedback ? <><section className="review-writing-card"><h3>You wrote</h3><p>{question.submittedText}</p></section><section className="review-feedback-card"><h3>Margin’s feedback</h3><h4>{feedback.status === 'understood' ? 'Understanding' : 'Understanding · revisit this idea'}</h4><p>{feedback.understandingFeedback}</p><h4>Grammar</h4><p>{feedback.grammarFeedback}</p>{sourceLinks(feedback.sourcePages)}</section><div className="practice-actions"><button className="secondary-button" onClick={revise}>Revise answer</button><button className="primary" onClick={next}>{index + 1 === review.questions.length ? 'Continue to summary' : 'Next question'}</button></div></> : <><textarea aria-label="Your answer" value={answer} onChange={event => setAnswer(event.target.value)} onBlur={() => void saveDraft()} rows={7} maxLength={6000} /><div className="practice-actions"><button className="text-button" onClick={onBack}>Exit review</button><button className="primary" disabled={busy || !answer.trim()} onClick={() => void submit()}>{busy ? 'Saving…' : 'Submit answer'}</button></div></>}
+      {feedback ? <><ChapterReviewFeedback submittedText={question.submittedText} feedback={feedback} onPreviewPage={setPreviewPage} /><div className="practice-actions"><button className="secondary-button" onClick={revise}>Revise answer</button><button className="primary" onClick={next}>{index + 1 === review.questions.length ? 'Continue to summary' : 'Next question'}</button></div></> : <><textarea aria-label="Your answer" value={answer} onChange={event => setAnswer(event.target.value)} onBlur={() => void saveDraft()} rows={7} maxLength={6000} /><div className="practice-actions"><button className="text-button" onClick={onBack}>Exit review</button><button className="primary" disabled={busy || !answer.trim()} onClick={() => void submit()}>{busy ? 'Saving…' : 'Submit answer'}</button></div></>}
     </section>}
     {showingSummary && <section className="review-card">
       <p className="review-progress">Summary</p><h2>{review.summary.prompt}</h2>
-      {summaryFeedback ? <><section className="review-writing-card"><h3>You wrote</h3><p>{review.summary.submittedText}</p></section><section className="review-feedback-card"><h3>Margin’s feedback</h3><h4>{summaryFeedback.status === 'understood' ? 'Understanding' : 'Understanding · revisit this idea'}</h4><p>{summaryFeedback.understandingFeedback}</p><h4>Grammar</h4><p>{summaryFeedback.grammarFeedback}</p>{sourceLinks(summaryFeedback.sourcePages)}</section><div className="practice-actions">{review.status === 'needsrevisit' && <button className="secondary-button" disabled={busy} onClick={revise}>Revise response</button>}{review.status === 'needsrevisit' && <button className="primary" disabled={busy} onClick={() => void continueAnyway()}>Continue anyway</button>}{review.status === 'completed' && <button className="primary" onClick={onContinue}>Continue reading</button>}</div></> : <><textarea aria-label="Your summary" value={summary} onChange={event => setSummary(event.target.value)} onBlur={() => void saveDraft()} rows={9} maxLength={6000} /><div className="practice-actions"><button className="text-button" onClick={onBack}>Exit review</button><button className="primary" disabled={busy || !summary.trim() || !allQuestionsAnswered} onClick={() => void submit()}>{busy ? 'Saving…' : 'Submit summary'}</button></div></>}
+      {summaryFeedback ? <><ChapterReviewFeedback submittedText={review.summary.submittedText} feedback={summaryFeedback} onPreviewPage={setPreviewPage} /><div className="practice-actions">{review.status === 'needsrevisit' && <button className="secondary-button" disabled={busy} onClick={revise}>Revise response</button>}{review.status === 'needsrevisit' && <button className="primary" disabled={busy} onClick={() => void continueAnyway()}>Continue anyway</button>}</div></> : <><textarea aria-label="Your summary" value={summary} onChange={event => setSummary(event.target.value)} onBlur={() => void saveDraft()} rows={9} maxLength={6000} /><div className="practice-actions"><button className="text-button" onClick={onBack}>Exit review</button><button className="primary" disabled={busy || !summary.trim() || !allQuestionsAnswered} onClick={() => void submit()}>{busy ? 'Saving…' : 'Submit summary'}</button></div></>}
     </section>}
     {previewPage !== null && <Suspense fallback={<div className="pdf-preview-loading">Loading PDF…</div>}><PdfPreview bookId={book.id} initialPage={previewPage} onClose={() => setPreviewPage(null)} /></Suspense>}
   </main>
