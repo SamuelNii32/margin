@@ -50,6 +50,7 @@ public sealed class AiOptions
     public string ProviderLabel { get; set; } = "openai-compatible";
     public string? ReasoningEffort { get; set; }
     public int TimeoutSeconds { get; set; } = 25;
+    public int ChapterReviewGenerationTimeoutSeconds { get; set; } = 120;
     public int MaxOutputTokens { get; set; } = 450;
     public int ChapterReviewGenerationMaxOutputTokens { get; set; } = 4_000;
     public int ReservationMinutes { get; set; } = 3;

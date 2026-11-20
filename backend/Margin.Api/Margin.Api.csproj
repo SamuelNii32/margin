@@ -14,6 +14,9 @@
     <None Remove="artifacts\**\*" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Margin.Api.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

@@ -76,7 +76,7 @@ public sealed class GuardedAiClient(
             throw new AiProviderException("ai_daily_cap_reached", "Margin's daily AI limit has been reached. Saved work and reading remain available; try again tomorrow.");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.TimeoutSeconds, 5, 90)));
+        timeout.CancelAfter(ResolveTimeout(options, operation));
         try
         {
             return await inner.CompleteStructuredAsync(operation, input, timeout.Token);
@@ -86,6 +86,11 @@ public sealed class GuardedAiClient(
             throw new AiProviderException("ai_timeout", "The AI request took too long. The provider may still have received it.", true, exception);
         }
     }
+
+    internal static TimeSpan ResolveTimeout(AiOptions options, string operation) =>
+        TimeSpan.FromSeconds(string.Equals(operation, "chapter_review_generation", StringComparison.Ordinal)
+            ? Math.Clamp(options.ChapterReviewGenerationTimeoutSeconds, 30, 300)
+            : Math.Clamp(options.TimeoutSeconds, 5, 90));
 }
 
 public sealed class AiCallCounter

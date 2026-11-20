@@ -78,6 +78,44 @@ public sealed class AiCostControlTests
     }
 
     [Theory]
+    [InlineData("chapter_review_generation", 25, 120, 120)]
+    [InlineData("chapter_review_generation", 25, 10, 30)]
+    [InlineData("chapter_review_generation", 25, 600, 300)]
+    [InlineData("chapter_review_assessment", 25, 180, 25)]
+    [InlineData("vocabulary_explanation", 4, 180, 5)]
+    [InlineData("vocabulary_quiz_generation", 120, 180, 90)]
+    public void Chapter_generation_has_an_independent_bounded_timeout_while_other_operations_keep_the_shared_timeout(
+        string operation, int sharedSeconds, int generationSeconds, int expectedSeconds)
+    {
+        var options = new AiOptions
+        {
+            TimeoutSeconds = sharedSeconds,
+            ChapterReviewGenerationTimeoutSeconds = generationSeconds
+        };
+
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), GuardedAiClient.ResolveTimeout(options, operation));
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_during_chapter_generation_makes_one_call_and_is_not_retried()
+    {
+        var provider = new CountingAiClient(delayForever: true);
+        var budget = new CountingBudget(5);
+        var client = new GuardedAiClient(provider, budget, Options.Create(new AiOptions
+        {
+            TimeoutSeconds = 5,
+            ChapterReviewGenerationTimeoutSeconds = 120
+        }));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.CompleteStructuredAsync(
+            "chapter_review_generation", new { value = "bounded" }, cancellation.Token));
+
+        Assert.Equal(1, provider.Calls);
+        Assert.Equal(1, budget.Reservations);
+    }
+
+    [Theory]
     [InlineData("vocabulary_explanation", 450)]
     [InlineData("vocabulary_written_assessment", 450)]
     [InlineData("vocabulary_written_assessment_batch", 800)]

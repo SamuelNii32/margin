@@ -16,6 +16,11 @@ test('Render gives only chapter-review generation its larger output budget', () 
   assert.doesNotMatch(renderBlueprint, /key: Ai__MaxOutputTokens\s+value: '4000'/)
 })
 
+test('Render gives only chapter-review generation its longer provider timeout', () => {
+  assert.match(renderBlueprint, /key: Ai__ChapterReviewGenerationTimeoutSeconds\s+value: '120'/)
+  assert.doesNotMatch(renderBlueprint, /key: Ai__TimeoutSeconds\s+value: '120'/)
+})
+
 test('the Margin favicon is linked and available to the static build', () => {
   assert.match(index, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg" \/>/)
   assert.equal(existsSync(new URL('../public/favicon.svg', import.meta.url)), true)
