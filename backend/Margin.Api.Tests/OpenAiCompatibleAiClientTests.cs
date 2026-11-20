@@ -77,18 +77,25 @@ public sealed class OpenAiCompatibleAiClientTests
 
         await client.CompleteStructuredAsync("vocabulary_explanation", new { selectedText = "synthetic" }, TestContext.Current.CancellationToken);
         await client.CompleteStructuredAsync("chapter_review_generation", new { sectionTitle = "Synthetic", paragraphs = Array.Empty<object>() }, TestContext.Current.CancellationToken);
+        await client.CompleteStructuredAsync("chapter_review_assessment", new { answer = "Synthetic" }, TestContext.Current.CancellationToken);
 
-        Assert.Equal(2, requests.Count);
+        Assert.Equal(3, requests.Count);
         Assert.All(requests, item => Assert.Equal("https://example.invalid/v1/chat/completions", item.Uri?.AbsoluteUri));
         using var explain = JsonDocument.Parse(requests[0].Json);
         using var review = JsonDocument.Parse(requests[1].Json);
-        Assert.All(new[] { explain, review }, payload =>
+        using var assessment = JsonDocument.Parse(requests[2].Json);
+        Assert.All(new[] { explain, review, assessment }, payload =>
         {
             Assert.Equal("gpt-6-luna", payload.RootElement.GetProperty("model").GetString());
             Assert.Equal("none", payload.RootElement.GetProperty("reasoning_effort").GetString());
         });
         Assert.Equal(450, explain.RootElement.GetProperty("max_completion_tokens").GetInt32());
-        Assert.Equal(1350, review.RootElement.GetProperty("max_completion_tokens").GetInt32());
+        Assert.Equal(4000, review.RootElement.GetProperty("max_completion_tokens").GetInt32());
+        Assert.Equal(1350, assessment.RootElement.GetProperty("max_completion_tokens").GetInt32());
+
+        var generationPrompt = review.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+        Assert.Contains("every question to one concise sentence", generationPrompt);
+        Assert.Contains("answer guide to at most three concise sentences", generationPrompt);
 
         var schema = review.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
@@ -103,6 +110,37 @@ public sealed class OpenAiCompatibleAiClientTests
         Assert.Equal(new[] { "prompt", "answerGuide", "sourceParagraphIds" }, question.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal(1, question.GetProperty("properties").GetProperty("sourceParagraphIds").GetProperty("minItems").GetInt32());
         Assert.All(logger.Messages, message => Assert.DoesNotContain("model= gpt-6-luna", message, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Chapter_review_generation_budget_is_independently_configurable_and_bounded()
+    {
+        var limits = new List<int>();
+        var includedReasoningSettings = new List<bool>();
+        var handler = new RecordingHandler(async request =>
+        {
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            limits.Add(payload.RootElement.GetProperty("max_completion_tokens").GetInt32());
+            includedReasoningSettings.Add(payload.RootElement.TryGetProperty("reasoning_effort", out _));
+            return Success("{}");
+        });
+        var options = new AiOptions
+        {
+            ChatCompletionsEndpoint = "https://example.invalid/v1/chat/completions",
+            ApiKey = "not-a-real-key",
+            Model = "gpt-6-luna",
+            MaxOutputTokens = 450,
+            ChapterReviewGenerationMaxOutputTokens = 6_000
+        };
+        var client = new OpenAiCompatibleAiClient(new HttpClient(handler), Options.Create(options), NullLogger<OpenAiCompatibleAiClient>.Instance);
+
+        await client.CompleteStructuredAsync("chapter_review_generation", new { value = "synthetic" }, TestContext.Current.CancellationToken);
+        await client.CompleteStructuredAsync("chapter_review_assessment", new { value = "synthetic" }, TestContext.Current.CancellationToken);
+        options.ChapterReviewGenerationMaxOutputTokens = 50_000;
+        await client.CompleteStructuredAsync("chapter_review_generation", new { value = "synthetic" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { 6_000, 1_350, 8_000 }, limits);
+        Assert.All(includedReasoningSettings, Assert.False);
     }
 
     [Fact]

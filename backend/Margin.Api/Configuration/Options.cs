@@ -51,6 +51,7 @@ public sealed class AiOptions
     public string? ReasoningEffort { get; set; }
     public int TimeoutSeconds { get; set; } = 25;
     public int MaxOutputTokens { get; set; } = 450;
+    public int ChapterReviewGenerationMaxOutputTokens { get; set; } = 4_000;
     public int ReservationMinutes { get; set; } = 3;
     public int SaveRecoveryMinutes { get; set; } = 15;
     public int MaxInputCharacters { get; set; } = 150_000;

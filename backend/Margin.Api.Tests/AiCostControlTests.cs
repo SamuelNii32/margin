@@ -82,7 +82,7 @@ public sealed class AiCostControlTests
     [InlineData("vocabulary_written_assessment", 450)]
     [InlineData("vocabulary_written_assessment_batch", 800)]
     [InlineData("vocabulary_quiz_generation", 1800)]
-    [InlineData("chapter_review_generation", 1350)]
+    [InlineData("chapter_review_generation", 4000)]
     [InlineData("chapter_review_assessment", 1350)]
     public async Task Every_operation_sends_a_bounded_output_limit_and_sanitized_usage_log(string operation, int expectedLimit)
     {
