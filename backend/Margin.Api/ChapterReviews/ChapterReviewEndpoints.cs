@@ -49,6 +49,7 @@ public static class ChapterReviewEndpoints
     private static async Task<IResult> SubmitQuestion(Guid bookId, Guid chapterId, Guid reviewId, Guid questionId, SubmitReviewAnswerRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
     {
         try { return ToResult(await service.SubmitQuestionAsync(user.UserId, bookId, reviewId, questionId, request, ct)); }
+        catch (ArgumentException ex) { return Results.BadRequest(new { code = "review_answer_required", error = ex.Message }); }
         catch (AiProviderException ex) { return AiFailure(ex); }
     }
 
@@ -58,6 +59,7 @@ public static class ChapterReviewEndpoints
     private static async Task<IResult> SubmitSummary(Guid bookId, Guid chapterId, Guid reviewId, SubmitReviewAnswerRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
     {
         try { return ToResult(await service.SubmitSummaryAsync(user.UserId, bookId, reviewId, request, ct)); }
+        catch (ArgumentException ex) { return Results.BadRequest(new { code = "review_answer_required", error = ex.Message }); }
         catch (AiProviderException ex) { return AiFailure(ex); }
     }
 

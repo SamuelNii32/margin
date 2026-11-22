@@ -35,8 +35,24 @@ public sealed class DeterministicTestAiClient : IAiClient
             var answer = Read(json, "answer", "Answer");
             var sourceIds = ReadElement(json, "sourceParagraphIds", "SourceParagraphIds").EnumerateArray().Select(x => x.GetGuid()).ToArray();
             var prompt = Read(json, "prompt", "Prompt");
-            var understood = !answer.Contains("needs revision", StringComparison.OrdinalIgnoreCase) && answer.Length >= 12;
-            return JsonSerializer.Serialize(new { understandingStatus = understood ? "understood" : "needs_revision", understandingFeedback = understood ? "You identified the key idea in your own words." : "Revisit the key idea and explain the connection more clearly.", grammarFeedback = "Grammar is considered separately; minor errors do not block understanding.", sourceParagraphIds = sourceIds });
+            var partial = answer.Contains("partial answer", StringComparison.OrdinalIgnoreCase);
+            var needsRevision = answer.Contains("needs revision", StringComparison.OrdinalIgnoreCase)
+                || answer.Contains("contradictory answer", StringComparison.OrdinalIgnoreCase)
+                || answer.Contains("unrelated writing", StringComparison.OrdinalIgnoreCase)
+                || answer.Contains("I don't know", StringComparison.OrdinalIgnoreCase)
+                || answer.Contains("gibberish", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(answer.Trim(), prompt.Trim(), StringComparison.OrdinalIgnoreCase)
+                || answer.Length < 12;
+            var status = needsRevision ? "needs_revision" : partial ? "partially_understood" : "understood";
+            var understanding = needsRevision
+                ? "This does not yet explain the section’s key idea; revisit how practice connects to progress."
+                : partial
+                    ? "You identified the role of practice, but did not explain how it connects to progress."
+                    : "You identified the key idea in your own words.";
+            var grammar = answer.Contains("grammar mistakes", StringComparison.OrdinalIgnoreCase)
+                ? "The central idea is understandable, but the sentence has grammar errors to revise."
+                : "Grammar is considered separately; minor errors do not block understanding.";
+            return JsonSerializer.Serialize(new { understandingStatus = status, understandingFeedback = understanding, grammarFeedback = grammar, sourceParagraphIds = sourceIds });
         }
         if (string.Equals(operation, "vocabulary_quiz_generation", StringComparison.Ordinal))
         {

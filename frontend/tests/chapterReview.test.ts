@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { ChapterReviewSubmissionIds } from '../src/chapterReviewSubmission.ts'
 
 const component = readFileSync(new URL('../src/components/ChapterReview.tsx', import.meta.url), 'utf8')
 const completed = readFileSync(new URL('../src/components/CompletedChapterReview.tsx', import.meta.url), 'utf8')
@@ -14,7 +15,9 @@ test('chapter review presents three questions, summary, drafts, feedback, and re
   assert.match(component, /Summary/)
   assert.match(feedback, /You wrote/)
   assert.match(feedback, /Margin’s feedback/)
-  assert.match(component, /Revise answer/)
+  assert.match(component, /Revise response/)
+  assert.match(component, /Submit revision/)
+  assert.match(component, /Saved response and feedback/)
   assert.match(component, /Continue anyway/)
   assert.match(component, /saveReviewQuestionDraft/)
   assert.match(component, /saveReviewSummaryDraft/)
@@ -65,7 +68,44 @@ test('completed reviews show every persisted question and summary without an AI 
   assert.match(feedback, /review-source-separator/)
 })
 
+test('submitted feedback stays on the current item until explicit advance', () => {
+  assert.match(component, /setReview\(next\)[\s\S]*setEditing\(false\)/)
+  assert.doesNotMatch(component, /submitReviewQuestion[\s\S]{0,500}restoreReview\(next\)/)
+  assert.match(component, /questionFeedback && !editing/)
+  assert.match(component, /onClick=\{next\}/)
+  assert.match(component, /sessionStorage\.setItem\(positionKey/)
+  assert.match(component, /sessionStorage\.getItem\(positionKey\)/)
+  assert.match(component, /rememberIndex\(index\)/)
+  assert.match(component, /rememberIndex\(nextIndex\)/)
+})
+
+test('empty writing is explained and cannot submit', () => {
+  assert.match(component, /Write what you understand, or enter “I don’t know”/)
+  assert.match(component, /disabled=\{busy \|\| !currentText\.trim\(\)/)
+  assert.match(component, /if \(!currentText\.trim\(\)\)/)
+})
+
+test('chapter-review submission IDs stay stable for duplicate attempts and change for revisions', () => {
+  const ids = new ChapterReviewSubmissionIds()
+  let next = 0
+  const create = () => `submission-${++next}`
+  assert.equal(ids.get('question:1', 'same response', create), 'submission-1')
+  assert.equal(ids.get('question:1', 'same response', create), 'submission-1')
+  assert.equal(ids.get('question:1', 'revised response', create), 'submission-2')
+  assert.equal(ids.get('summary:1', 'same response', create), 'submission-3')
+})
+
+test('understanding outcomes are visible, textual, and separate from grammar', () => {
+  assert.match(feedback, /Understood/)
+  assert.match(feedback, /Partially understood/)
+  assert.match(feedback, /Needs revision/)
+  assert.match(feedback, /Understanding · \{outcome\.label\}/)
+  assert.match(feedback, />Grammar</)
+  assert.match(styles, /\.review-assessment\.needs-revision h4/)
+})
+
 test('completed review remains a single readable phone column with reachable actions', () => {
+  assert.match(styles, /\.review-page, \.review-completed-page \{ width: min\(calc\(100% - 32px\), 860px\)/)
   assert.match(styles, /\.review-completed-item \{[^}]*display: grid/)
   assert.match(styles, /@media \(max-width: 600px\)[\s\S]*\.review-completed-actions \{[^}]*flex-direction: column-reverse/)
   assert.match(styles, /\.review-completed-actions \.primary, \.review-completed-actions \.secondary-button \{ width: 100%/)

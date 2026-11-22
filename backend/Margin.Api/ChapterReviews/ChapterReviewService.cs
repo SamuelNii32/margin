@@ -186,11 +186,11 @@ public sealed class ChapterReviewService
         var questionSourceIds = ReadIds(question.SourceParagraphIdsJson);
         try
         {
-            var assessment = ParseAssessment(await ai.CompleteStructuredAsync("chapter_review_assessment",
-                new ChapterReviewAssessmentInput("question", question.Prompt, source, request.Text, question.AnswerGuide, questionSourceIds.ToArray()), ct), paragraphs.Select(x => x.Id).ToHashSet());
+            var assessment = NormalizeAssessment(ParseAssessment(await ai.CompleteStructuredAsync("chapter_review_assessment",
+                new ChapterReviewAssessmentInput("question", question.Prompt, source, request.Text, question.AnswerGuide, questionSourceIds.ToArray()), ct), paragraphs.Select(x => x.Id).ToHashSet()), request.Text, question.Prompt, question.AnswerGuide);
             if (question.AssessmentAttemptId != request.SubmissionId) return await GetAsync(ownerId, bookId, reviewId, ct);
             var answer = new ChapterReviewAnswer { Id = request.SubmissionId, QuestionId = question.Id, Revision = question.Answers.Count == 0 ? 0 : question.Answers.Max(x => x.Revision) + 1,
-                Response = request.Text, UnderstandingStatus = assessment.UnderstandingStatus == "understood" ? ChapterReviewAnswerStatus.Understood : ChapterReviewAnswerStatus.NeedsRevision,
+                Response = request.Text, UnderstandingStatus = ToAnswerStatus(assessment.UnderstandingStatus),
                 UnderstandingFeedback = assessment.UnderstandingFeedback, GrammarFeedback = assessment.GrammarFeedback,
                 SourceParagraphIdsJson = JsonSerializer.Serialize(assessment.SourceParagraphIds, JsonOptions), CreatedAt = clock.GetUtcNow() };
             db.ChapterReviewAnswers.Add(answer); question.DraftAnswer = null; question.LastAssessedInputHash = inputHash; question.AssessmentAttemptId = null; question.AssessmentInputHash = null; question.AssessmentLeaseExpiresAt = null; review.UpdatedAt = clock.GetUtcNow();
@@ -223,12 +223,12 @@ public sealed class ChapterReviewService
         var source = string.Join("\n", paragraphs.Select(x => x.Text));
         try
         {
-            var assessment = ParseAssessment(await ai.CompleteStructuredAsync("chapter_review_assessment",
-                new ChapterReviewAssessmentInput("summary", review.SummaryPrompt, source, request.Text, review.SummaryGuide, paragraphs.Select(x => x.Id).ToArray()), ct), paragraphs.Select(x => x.Id).ToHashSet());
+            var assessment = NormalizeAssessment(ParseAssessment(await ai.CompleteStructuredAsync("chapter_review_assessment",
+                new ChapterReviewAssessmentInput("summary", review.SummaryPrompt, source, request.Text, review.SummaryGuide, paragraphs.Select(x => x.Id).ToArray()), ct), paragraphs.Select(x => x.Id).ToHashSet()), request.Text, review.SummaryPrompt, review.SummaryGuide);
             if (review.SummaryAssessmentAttemptId != request.SubmissionId) return await GetAsync(ownerId, bookId, reviewId, ct);
             db.ChapterReviewSummaryAttempts.Add(new ChapterReviewSummaryAttempt { Id = request.SubmissionId, ReviewId = review.Id,
                 Revision = review.SummaryAttempts.Count == 0 ? 0 : review.SummaryAttempts.Max(x => x.Revision) + 1, Response = request.Text,
-                UnderstandingStatus = assessment.UnderstandingStatus == "understood" ? ChapterReviewAnswerStatus.Understood : ChapterReviewAnswerStatus.NeedsRevision,
+                UnderstandingStatus = ToAnswerStatus(assessment.UnderstandingStatus),
                 UnderstandingFeedback = assessment.UnderstandingFeedback, GrammarFeedback = assessment.GrammarFeedback,
                 SourceParagraphIdsJson = JsonSerializer.Serialize(assessment.SourceParagraphIds, JsonOptions), CreatedAt = clock.GetUtcNow() });
             review.SummaryDraft = null; review.LastSummaryAssessedInputHash = inputHash; review.SummaryAssessmentAttemptId = null; review.SummaryAssessmentInputHash = null; review.SummaryAssessmentLeaseExpiresAt = null; review.UpdatedAt = clock.GetUtcNow(); await SaveChangesWithRetryAsync(ct); await UpdateStatusAsync(review, ct);
@@ -413,14 +413,49 @@ public sealed class ChapterReviewService
     private static ChapterReviewAssessmentOutput ParseAssessment(string raw, HashSet<Guid> allowed)
     {
         var output = JsonSerializer.Deserialize<ChapterReviewAssessmentOutput>(raw, JsonOptions) ?? throw new InvalidDataException("Review feedback returned no content.");
-        if (output.UnderstandingStatus is not ("understood" or "needs_revision") || string.IsNullOrWhiteSpace(output.UnderstandingFeedback) || string.IsNullOrWhiteSpace(output.GrammarFeedback) || output.SourceParagraphIds.Any(id => !allowed.Contains(id))) throw new InvalidDataException("Review feedback returned invalid content.");
+        if (output.UnderstandingStatus is not ("understood" or "partially_understood" or "needs_revision") || string.IsNullOrWhiteSpace(output.UnderstandingFeedback) || string.IsNullOrWhiteSpace(output.GrammarFeedback) || output.SourceParagraphIds.Any(id => !allowed.Contains(id))) throw new InvalidDataException("Review feedback returned invalid content.");
         return output;
     }
+    private static ChapterReviewAnswerStatus ToAnswerStatus(string status) => status switch
+    {
+        "understood" => ChapterReviewAnswerStatus.Understood,
+        "partially_understood" => ChapterReviewAnswerStatus.PartiallyUnderstood,
+        _ => ChapterReviewAnswerStatus.NeedsRevision
+    };
+    private static ChapterReviewAssessmentOutput NormalizeAssessment(ChapterReviewAssessmentOutput assessment, string answer, string prompt, string answerGuide)
+    {
+        var normalizedAnswer = NormalizeWords(answer);
+        var normalizedPrompt = NormalizeWords(prompt);
+        var explicitUncertainty = normalizedAnswer is "idontknow" or "idonotknow" or "imnotsure" or "iamnotsure" or "notsure" or "noidea";
+        var repeatsQuestion = normalizedAnswer.Length > 10 && normalizedAnswer == normalizedPrompt;
+        var letters = answer.Where(char.IsLetter).ToArray();
+        var onlyToken = answer.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var singleToken = onlyToken.Length == 1 ? onlyToken[0].ToLowerInvariant() : "";
+        var keyboardSmash = onlyToken.Length == 1 && (singleToken.Contains("asdf", StringComparison.Ordinal)
+            || singleToken.Contains("qwer", StringComparison.Ordinal) || singleToken.Contains("zxcv", StringComparison.Ordinal)
+            || singleToken.Contains("hjkl", StringComparison.Ordinal) || letters.Distinct().Count() <= 2);
+        var gibberish = letters.Length < 3 || (onlyToken.Length == 1 && letters.Length >= 6
+            && (!letters.Any(c => "aeiouyAEIOUY".Contains(c)) || keyboardSmash));
+        if (!explicitUncertainty && !repeatsQuestion && !gibberish) return assessment;
+
+        var understanding = explicitUncertainty
+            ? $"It’s okay not to know yet. The section’s key idea is: {answerGuide}"
+            : repeatsQuestion
+                ? $"This repeats the question without explaining the idea. A source-grounded answer should address: {answerGuide}"
+                : $"This response does not communicate an answer Margin can assess. A source-grounded answer should address: {answerGuide}";
+        var grammar = explicitUncertainty
+            ? "Your uncertainty is stated clearly. Understanding is assessed separately from grammar."
+            : repeatsQuestion
+                ? "The wording is readable, but repeating the question does not demonstrate understanding."
+                : "Grammar cannot be assessed from random or uninterpretable text.";
+        return assessment with { UnderstandingStatus = "needs_revision", UnderstandingFeedback = understanding, GrammarFeedback = grammar };
+    }
+    private static string NormalizeWords(string value) => new(value.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
     private static HashSet<Guid> ReadIds(string json) => JsonSerializer.Deserialize<Guid[]>(json, JsonOptions)?.ToHashSet() ?? [];
     private static ChapterReviewDto Map(ChapterReview review, IReadOnlyList<Paragraph> paragraphs)
     {
         var pages = paragraphs.ToDictionary(x => x.Id, x => x.PageNumber);
-        static ReviewFeedbackDto Feedback(ChapterReviewAnswerStatus status, string understanding, string grammar, string sourceIds, IReadOnlyDictionary<Guid, int> pages) => new(status == ChapterReviewAnswerStatus.Understood ? "understood" : "needs_revision", understanding, grammar, ReadIds(sourceIds).Where(pages.ContainsKey).Select(id => pages[id]).Distinct().Order().ToArray());
+        static ReviewFeedbackDto Feedback(ChapterReviewAnswerStatus status, string understanding, string grammar, string sourceIds, IReadOnlyDictionary<Guid, int> pages) => new(status switch { ChapterReviewAnswerStatus.Understood => "understood", ChapterReviewAnswerStatus.PartiallyUnderstood => "partially_understood", _ => "needs_revision" }, understanding, grammar, ReadIds(sourceIds).Where(pages.ContainsKey).Select(id => pages[id]).Distinct().Order().ToArray());
         var questions = review.Questions.OrderBy(x => x.Order).Select(q => { var a = q.Answers.OrderBy(x => x.Revision).LastOrDefault(); return new ReviewQuestionDto(q.Id, q.Order, q.Prompt, q.DraftAnswer, a?.Response, a?.Revision, a is null ? null : Feedback(a.UnderstandingStatus, a.UnderstandingFeedback, a.GrammarFeedback, a.SourceParagraphIdsJson, pages)); }).ToArray();
         var summary = review.SummaryAttempts.OrderBy(x => x.Revision).LastOrDefault();
         return new ChapterReviewDto(review.Id, review.BookId, review.ChapterSnapshotId, review.SectionTitle, review.Status.ToString().ToLowerInvariant(), review.GenerationStatus.ToString().ToLowerInvariant(), review.GenerationFailureCode, review.GenerationFailure, review.GenerationRecoveryToken, questions,

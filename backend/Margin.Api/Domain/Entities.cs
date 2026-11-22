@@ -40,7 +40,7 @@ public enum VocabularyPracticeSessionMode { Legacy, Written, QuickQuiz }
 public enum QuizGenerationStatus { NotRequired, Pending, Ready, Failed }
 public enum ChapterReviewStatus { InProgress, Completed, NeedsRevisit, Failed }
 public enum ChapterReviewGenerationStatus { Pending, Ready, Failed }
-public enum ChapterReviewAnswerStatus { Understood, NeedsRevision }
+public enum ChapterReviewAnswerStatus { Understood = 0, NeedsRevision = 1, PartiallyUnderstood = 2 }
 
 public sealed class Book
 {

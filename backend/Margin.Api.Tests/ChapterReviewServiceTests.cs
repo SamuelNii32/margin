@@ -94,6 +94,130 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Three_questions_and_summary_preserve_distinct_understanding_and_grammar_results()
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        review = await service.SubmitQuestionAsync(owner, bookId, review!.Id, review.Questions[0].Id,
+            new("A correct answer explains how practice connects to progress.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+        review = await service.SubmitQuestionAsync(owner, bookId, review!.Id, review.Questions[1].Id,
+            new("This is a partial answer about practice.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+        review = await service.SubmitQuestionAsync(owner, bookId, review!.Id, review.Questions[2].Id,
+            new("This is a contradictory answer about the section.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+        review = await service.SubmitSummaryAsync(owner, bookId, review!.Id,
+            new("The correct central idea is here despite grammar mistakes.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+
+        Assert.Equal("understood", review!.Questions[0].Feedback!.Status);
+        Assert.Equal("partially_understood", review.Questions[1].Feedback!.Status);
+        Assert.Contains("did not explain", review.Questions[1].Feedback!.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("needs_revision", review.Questions[2].Feedback!.Status);
+        Assert.Equal("understood", review.Summary.Feedback!.Status);
+        Assert.Contains("grammar errors", review.Summary.Feedback.GrammarFeedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(5, ai.Calls);
+    }
+
+    [Theory]
+    [InlineData("I don't know", "needs_revision", "okay not to know")]
+    [InlineData("xqzvplm", "needs_revision", "does not communicate")]
+    [InlineData("asdfghjkl", "needs_revision", "does not communicate")]
+    [InlineData("unrelated writing about a football score", "needs_revision", "does not yet explain")]
+    [InlineData("This is a contradictory answer about the section.", "needs_revision", "does not yet explain")]
+    [InlineData("This is a partial answer about practice.", "partially_understood", "did not explain")]
+    public async Task Difficult_answers_receive_safe_specific_assessment(string answer, string status, string feedbackFragment)
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var assessed = await service.SubmitQuestionAsync(owner, bookId, review!.Id, review.Questions[0].Id,
+            new(answer, Guid.NewGuid()), TestContext.Current.CancellationToken);
+
+        Assert.Equal(status, assessed!.Questions[0].Feedback!.Status);
+        Assert.Contains(feedbackFragment, assessed.Questions[0].Feedback!.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Repeating_the_question_is_not_treated_as_understanding()
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var question = review!.Questions[0];
+
+        var assessed = await service.SubmitQuestionAsync(owner, bookId, review.Id, question.Id,
+            new(question.Prompt, Guid.NewGuid()), TestContext.Current.CancellationToken);
+
+        Assert.Equal("needs_revision", assessed!.Questions[0].Feedback!.Status);
+        Assert.Contains("repeats the question", assessed.Questions[0].Feedback!.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Honest_unknown_summary_is_saved_as_needs_revision_with_grounded_help()
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        foreach (var question in review!.Questions)
+            review = await service.SubmitQuestionAsync(owner, bookId, review.Id, question.Id,
+                new("A correct answer connects practice with lasting progress.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+
+        review = await service.SubmitSummaryAsync(owner, bookId, review!.Id,
+            new("I don't know", Guid.NewGuid()), TestContext.Current.CancellationToken);
+
+        Assert.Equal("needsrevisit", review!.Status);
+        Assert.Equal("needs_revision", review.Summary.Feedback!.Status);
+        Assert.Contains("section’s key idea", review.Summary.Feedback.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(5, ai.Calls);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   \r\n\t")]
+    public async Task Empty_answers_are_rejected_before_AI(string answer)
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.SubmitQuestionAsync(owner, bookId, review!.Id, review.Questions[0].Id,
+            new(answer, Guid.NewGuid()), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.SubmitSummaryAsync(owner, bookId, review!.Id,
+            new(answer, Guid.NewGuid()), TestContext.Current.CancellationToken));
+        Assert.Equal(1, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Failed_revision_preserves_previous_saved_answer_and_feedback()
+    {
+        var ai = new FailSelectedAssessmentAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        review = await service.SubmitQuestionAsync(owner, bookId, review!.Id, review.Questions[0].Id,
+            new("A correct saved answer about practice and progress.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+        var saved = review!.Questions[0];
+
+        await Assert.ThrowsAsync<AiProviderException>(() => service.SubmitQuestionAsync(owner, bookId, review.Id, saved.Id,
+            new("fixture:fail revision while keeping the old answer", Guid.NewGuid()), TestContext.Current.CancellationToken));
+        var reopened = await service.GetAsync(owner, bookId, review.Id, TestContext.Current.CancellationToken);
+
+        Assert.Equal(saved.SubmittedText, reopened!.Questions[0].SubmittedText);
+        Assert.Equal(saved.Feedback!.Status, reopened.Questions[0].Feedback!.Status);
+        Assert.Equal(saved.Feedback.UnderstandingFeedback, reopened.Questions[0].Feedback.UnderstandingFeedback);
+        Assert.Equal(saved.Feedback.GrammarFeedback, reopened.Questions[0].Feedback.GrammarFeedback);
+        Assert.Equal(saved.Feedback.SourcePages, reopened.Questions[0].Feedback.SourcePages);
+        Assert.Equal(3, ai.Calls);
+    }
+
+    [Fact]
     public async Task Needs_revision_can_continue_anyway_without_losing_other_answers()
     {
         var ai = new DeterministicTestAiClient();
@@ -171,6 +295,35 @@ public sealed class ChapterReviewServiceTests : IDisposable
         Assert.NotNull(result!.Questions[0].Feedback);
         Assert.Equal(result.Questions[0].SubmittedText, duplicate!.Questions[0].SubmittedText);
         Assert.Equal(1, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Transient_revision_save_failure_preserves_the_old_attempt_and_grades_the_revision_once()
+    {
+        Guid reviewId;
+        Guid questionId;
+        await using (var setupDb = new MarginDbContext(options))
+        {
+            var setup = new ChapterReviewService(setupDb, new DeterministicTestAiClient(), TimeProvider.System);
+            var review = await setup.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            questionId = review!.Questions[0].Id;
+            review = await setup.SubmitQuestionAsync(owner, bookId, review.Id, questionId,
+                new("The saved answer connects practice and progress.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+            reviewId = review!.Id;
+        }
+
+        var failingOptions = new DbContextOptionsBuilder<MarginDbContext>().UseSqlite(connection)
+            .AddInterceptors(new FailAnswerInsertOnceInterceptor()).Options;
+        await using var db = new MarginDbContext(failingOptions);
+        var ai = new DeterministicTestAiClient();
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var revised = await service.SubmitQuestionAsync(owner, bookId, reviewId, questionId,
+            new("The revised answer explains the connection with more detail.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, revised!.Questions[0].Revision);
+        Assert.Equal("The revised answer explains the connection with more detail.", revised.Questions[0].SubmittedText);
+        Assert.Equal(1, ai.Calls);
+        Assert.Equal(2, await db.ChapterReviewAnswers.CountAsync(x => x.QuestionId == questionId, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -333,6 +486,23 @@ public sealed class ChapterReviewServiceTests : IDisposable
         {
             Calls++;
             throw new AiProviderException(code, "provider rejected secret body");
+        }
+    }
+
+    private sealed class FailSelectedAssessmentAiClient : IAiClient
+    {
+        private readonly DeterministicTestAiClient inner = new();
+        public int Calls { get; private set; }
+        public bool IsConfigured => true;
+        public string ProviderLabel => "test";
+        public string Model => "test";
+        public async Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            Calls++;
+            if (operation == "chapter_review_assessment"
+                && JsonSerializer.Serialize(input).Contains("fixture:fail", StringComparison.Ordinal))
+                throw new AiProviderException("ai_provider_error", "Isolated provider failure.");
+            return await inner.CompleteStructuredAsync(operation, input, cancellationToken);
         }
     }
 
