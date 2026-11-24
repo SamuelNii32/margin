@@ -220,6 +220,7 @@ h1 { font: 700 clamp(36px, 5.5vw, 58px)/1.08 var(--serif); letter-spacing: -.035
 .center-state { min-height: 100vh; display: grid; place-items: center; color: var(--muted); }
 
 .reader-screen { min-height: 100vh; --reader-bg: #f4f0e6; --reader-ink: #2d332f; --reader-muted: #697169; --reader-line: #d4d2c8; --panel-bg: #fbf9f3; --panel-border: #d8d3c8; --panel-shadow: rgba(35,42,37,.17); --reader-wide-text: 656px; --reader-source-gap: 20px; --reader-source-width: 64px; --reader-vocabulary-gap: 24px; --reader-vocabulary-width: 360px; --reader-wide-content: 740px; --reader-wide-layout: 1124px; background: var(--reader-bg); color: var(--reader-ink); transition: background .2s, color .2s; }
+.reader-screen.selection-bar-open { box-sizing: border-box; padding-bottom: var(--selection-bar-space, 72px); scroll-padding-bottom: var(--selection-bar-space, 72px); }
 .theme-light { --reader-bg: #fefefe; --reader-ink: #252a27; --reader-muted: #697169; --reader-line: #dddeda; --panel-bg: #fff; --panel-border: #d9ddd9; --panel-shadow: rgba(29,38,32,.15); }
 .theme-dark { --reader-bg: #1b211d; --reader-ink: #e6e8df; --reader-muted: #abb4aa; --reader-line: #374039; --panel-bg: #252d28; --panel-border: #414c44; --panel-shadow: rgba(0,0,0,.38); }
 .reader-header { height: 76px; position: sticky; top: 0; z-index: 10; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; padding: 0 28px; border-bottom: 1px solid var(--reader-line); background: color-mix(in srgb, var(--reader-bg) 94%, transparent); backdrop-filter: blur(12px); }
@@ -250,6 +251,16 @@ h1 { font: 700 clamp(36px, 5.5vw, 58px)/1.08 var(--serif); letter-spacing: -.035
 .sync-conflict .primary { padding: 9px 12px; }
 .explain-selection { position: fixed; z-index: 30; max-width: calc(100vw - 24px); border: 1px solid color-mix(in srgb, var(--reader-ink) 18%, #315b40); border-radius: 5px; padding: 8px 12px; background: color-mix(in srgb, var(--reader-bg) 94%, #fff); color: var(--reader-ink); font: 650 12px/1.2 var(--sans); overflow-wrap: anywhere; box-shadow: 0 5px 18px rgba(24,46,31,.16); }
 .explain-selection:hover { border-color: #52755d; background: color-mix(in srgb, var(--reader-bg) 86%, #dce9dc); }
+.mobile-selection-bar { position: fixed; z-index: 30; right: 0; bottom: 0; left: 0; min-height: 64px; display: grid; grid-template-columns: minmax(0, 1fr) auto 44px; align-items: center; gap: 8px; box-sizing: border-box; padding: 9px max(12px, env(safe-area-inset-right)) max(9px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); border-top: 1px solid var(--reader-line); background: color-mix(in srgb, var(--reader-bg) 96%, transparent); color: var(--reader-ink); backdrop-filter: blur(12px); font-family: var(--sans); }
+.mobile-selection-text { min-width: 0; color: var(--reader-ink); font-size: 15px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.mobile-selection-explain, .mobile-selection-dismiss { min-width: 44px; min-height: 44px; border: 1px solid transparent; border-radius: 5px; cursor: pointer; font: 650 14px/1 var(--sans); }
+.mobile-selection-explain { padding: 0 14px; border-color: #315b40; background: #315b40; color: #fff; }
+.mobile-selection-explain:hover { background: #264b34; }
+.mobile-selection-dismiss { display: grid; place-items: center; padding: 0; background: transparent; color: var(--reader-ink); font-size: 23px; font-weight: 400; }
+.mobile-selection-dismiss:hover { background: color-mix(in srgb, var(--reader-ink) 8%, transparent); }
+.mobile-selection-explain:focus-visible, .mobile-selection-dismiss:focus-visible { outline: 2px solid color-mix(in srgb, var(--reader-ink) 78%, #fff); outline-offset: 2px; }
+.reader-screen.selection-bar-open .save-state { bottom: calc(var(--selection-bar-space, 72px) + 10px); }
+.reader-screen.selection-bar-open .sync-conflict { bottom: calc(var(--selection-bar-space, 72px) + 50px); }
 .selection-message { position: fixed; z-index: 25; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(440px, calc(100% - 32px)); padding: 11px 15px; border: 1px solid #b98962; border-radius: 5px; background: var(--reader-bg); color: var(--reader-ink); box-shadow: 0 8px 25px rgba(0,0,0,.14); font-size: 13px; text-align: center; }
 .vocabulary-panel-layer { position: fixed; inset: 0; z-index: 70; pointer-events: none; }
 .vocabulary-panel-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 0; background: rgba(24,29,25,.25); pointer-events: auto; }

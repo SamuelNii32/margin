@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { normalizeSelectionOffsets, validateSelectionText } from '../src/selectionAnchor.ts'
-import { isRectVisible, positionSelectionAction, positionVocabularyCard, vocabularyPresentation, wideReaderLayout, wideReaderLayoutBreakpoint, wideReaderLayoutWidth } from '../src/selectionPosition.ts'
+import { isRectVisible, positionSelectionAction, positionVocabularyCard, selectionActionPresentation, vocabularyPresentation, wideReaderLayout, wideReaderLayoutBreakpoint, wideReaderLayoutWidth } from '../src/selectionPosition.ts'
 import { createVocabularyRequestGate } from '../src/vocabularyRequestGate.ts'
 import { cardWheelDecision } from '../src/panelScroll.ts'
 
@@ -33,6 +33,10 @@ test('partial endpoint words expand without changing valid terms', () => {
 })
 
 test('context action clamps while the desktop card prefers margins then clears the selection vertically', () => {
+  assert.equal(selectionActionPresentation(390, false), 'bar')
+  assert.equal(selectionActionPresentation(760, false), 'bar')
+  assert.equal(selectionActionPresentation(1365, true), 'bar')
+  assert.equal(selectionActionPresentation(1365, false), 'floating')
   assert.equal(vocabularyPresentation(599), 'sheet')
   assert.equal(vocabularyPresentation(600), 'card')
   assert.equal(vocabularyPresentation(1187), 'card')
@@ -86,12 +90,32 @@ test('reader captures paragraph anchors and only blocks progress for overlay voc
   assert.match(reader, /window\.getSelection\(\)\?\.removeAllRanges\(\)/)
   assert.match(reader, /document\.addEventListener\('pointerdown', onPointerDown, true\)/)
   assert.match(reader, /onPointerDown=\{event => event\.preventDefault\(\)\}/)
-  assert.match(reader, /selection\.expandedFrom \? `Explain/)
+  assert.match(reader, /activeSelection\.expandedFrom \? `Explain/)
   assert.match(reader, /vocabularyBlocksProgress\.current \|\| conflictPosition\.current/)
   assert.match(reader, /pendingLayoutAnchor\.current = captureCurrentReadingAnchor\(\)/)
   assert.match(reader, /vocabulary-side-open/)
   assert.match(reader, /vocabularyModeRef\.current !== 'side'/)
   assert.match(reader, /onPreviewSource=\{openPreview\}/)
+})
+
+test('touch selection uses one measured reserved-space bar and keeps desktop floating behavior', () => {
+  assert.match(reader, /window\.matchMedia\('\(any-pointer: coarse\)'\)/)
+  assert.match(reader, /selectionActionMode === 'floating'/)
+  assert.match(reader, /selectionActionMode === 'bar'/)
+  assert.match(reader, /className="mobile-selection-bar" role="toolbar" aria-label="Selected text actions"/)
+  assert.match(reader, /Selected text: <\/span>\{activeSelection\.selectedText\}/)
+  assert.match(reader, /className="mobile-selection-explain"[^>]*onPointerDown=\{event => event\.preventDefault\(\)\}[^>]*onClick=\{\(\) => explainSelection\(activeSelection\)\}/)
+  assert.match(reader, /className="mobile-selection-dismiss" aria-label="Dismiss selection"/)
+  assert.match(reader, /new ResizeObserver\(updateHeight\)/)
+  assert.match(reader, /setSelection\(undefined\); setSelectionActionPosition\(undefined\); setSelectionMessage\(''\)/)
+  assert.match(reader, /requestAnimationFrame\(\(\) => requestAnimationFrame\(\(\) => restoreLayoutAnchor\(anchor\)\)\)/)
+  assert.match(reader, /window\.getSelection\(\)\?\.removeAllRanges\(\)/)
+  assert.doesNotMatch(reader, /const prepareActionUpdate = \(\) => \{[^}]*setSelection\(undefined\)/s)
+
+  assert.match(css, /\.reader-screen\.selection-bar-open\s*\{[^}]*padding-bottom:\s*var\(--selection-bar-space[^}]*scroll-padding-bottom:/s)
+  assert.match(css, /\.mobile-selection-bar\s*\{[^}]*position:\s*fixed[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto 44px[^}]*env\(safe-area-inset-bottom\)/s)
+  assert.match(css, /\.mobile-selection-explain, \.mobile-selection-dismiss\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/s)
+  assert.match(css, /\.reader-screen\.selection-bar-open \.save-state\s*\{[^}]*var\(--selection-bar-space/s)
 })
 
 test('panel has separate non-modal card and modal sheet accessibility', () => {

@@ -3,7 +3,7 @@ import { ApiError, explainVocabulary, getReader, getVocabularyLookup, retryVocab
 import { hasUnsyncedChanges, readStoredProgress, requiresChapterReview, resolveResumePosition, writeStoredProgress } from '../readingProgress'
 import { readingPositionSync } from '../readingPositionSync'
 import { rangeFromTextOffsets, selectionAnchor } from '../selectionAnchor'
-import { positionSelectionAction, vocabularyPresentation } from '../selectionPosition'
+import { positionSelectionAction, selectionActionPresentation, vocabularyPresentation } from '../selectionPosition'
 import type { BookDetail, Chapter, ReaderData, ReadingIntent, ReadingPosition, TextSelectionAnchor, VocabularyLookup } from '../types'
 import { VocabularyPanel } from './VocabularyPanel'
 import { createVocabularyRequestGate } from '../vocabularyRequestGate'
@@ -13,6 +13,7 @@ const PdfPreview = lazy(() => import('./PdfPreview'))
 type Theme = 'light' | 'warm' | 'dark'
 type SaveState = 'Saved' | 'Saving' | 'Couldn’t sync' | 'Progress conflict'
 type VocabularyPresentation = ReturnType<typeof vocabularyPresentation>
+type SelectionActionPresentation = ReturnType<typeof selectionActionPresentation>
 type LayoutAnchor = { paragraphId: string; startOffset: number; endOffset: number; viewportTop: number }
 
 interface ReaderProps {
@@ -38,6 +39,9 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
   const [selection, setSelection] = useState<TextSelectionAnchor>()
   const [selectionActionPosition, setSelectionActionPosition] = useState<{ left: number; top: number; placement: 'above' | 'below' }>()
   const [selectionMessage, setSelectionMessage] = useState('')
+  const [selectionActionMode, setSelectionActionMode] = useState<SelectionActionPresentation>(() => selectionActionPresentation(
+    window.innerWidth, window.matchMedia('(any-pointer: coarse)').matches))
+  const [selectionBarHeight, setSelectionBarHeight] = useState(72)
   const [panelSelection, setPanelSelection] = useState<TextSelectionAnchor>()
   const [vocabularyLookup, setVocabularyLookup] = useState<VocabularyLookup>()
   const [vocabularyLoading, setVocabularyLoading] = useState(false)
@@ -47,6 +51,8 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
   const [vocabularyMode, setVocabularyMode] = useState<VocabularyPresentation>(() => vocabularyPresentation(window.innerWidth))
   const articleRef = useRef<HTMLElement>(null)
   const selectionActionRef = useRef<HTMLButtonElement>(null)
+  const selectionBarRef = useRef<HTMLElement>(null)
+  const selectionRef = useRef<TextSelectionAnchor | undefined>(selection)
   const serverPosition = useRef<ReadingPosition | undefined>(undefined)
   const draftPosition = useRef<ReadingPosition | undefined>(undefined)
   const conflictPosition = useRef<ReadingPosition | undefined>(undefined)
@@ -60,6 +66,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
   const pendingLayoutAnchor = useRef<LayoutAnchor | undefined>(undefined)
   const vocabularyRequest = useRef(createVocabularyRequestGate())
   vocabularyModeRef.current = vocabularyMode
+  selectionRef.current = selection
   vocabularyBlocksProgress.current = Boolean(panelSelection && vocabularyMode !== 'side')
 
   const captureLayoutAnchor = (paragraphId: string, offset: number, fallbackEnd?: number): LayoutAnchor | undefined => {
@@ -83,6 +90,15 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     document.documentElement.style.scrollBehavior = 'auto'
     window.scrollTo({ top: Math.max(0, window.scrollY + delta) })
     document.documentElement.style.scrollBehavior = previousBehavior
+  }
+
+  const clearSelectionAction = (clearBrowserSelection = false) => {
+    const current = selectionRef.current
+    const anchor = current && captureLayoutAnchor(current.paragraphId, current.startOffset, current.endOffset)
+    selectionRef.current = undefined
+    setSelection(undefined); setSelectionActionPosition(undefined)
+    if (clearBrowserSelection) window.getSelection()?.removeAllRanges()
+    if (anchor) requestAnimationFrame(() => requestAnimationFrame(() => restoreLayoutAnchor(anchor)))
   }
 
   const captureCurrentReadingAnchor = () => {
@@ -130,21 +146,47 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     }
   }, [data, panelSelection])
 
+  useEffect(() => {
+    const pointerQuery = window.matchMedia('(any-pointer: coarse)')
+    const updateSelectionActionMode = () => setSelectionActionMode(selectionActionPresentation(window.innerWidth, pointerQuery.matches))
+    window.addEventListener('resize', updateSelectionActionMode)
+    window.visualViewport?.addEventListener('resize', updateSelectionActionMode)
+    pointerQuery.addEventListener('change', updateSelectionActionMode)
+    return () => {
+      window.removeEventListener('resize', updateSelectionActionMode)
+      window.visualViewport?.removeEventListener('resize', updateSelectionActionMode)
+      pointerQuery.removeEventListener('change', updateSelectionActionMode)
+    }
+  }, [])
+
   useLayoutEffect(() => {
-    if (!selection || !selectionActionRef.current) { setSelectionActionPosition(undefined); return }
+    if (!selectionBarRef.current || selectionActionMode !== 'bar') return
+    const bar = selectionBarRef.current
+    const updateHeight = () => setSelectionBarHeight(Math.ceil(bar.getBoundingClientRect().height))
+    updateHeight()
+    const observer = new ResizeObserver(updateHeight)
+    observer.observe(bar)
+    return () => observer.disconnect()
+  }, [selection, selectionActionMode])
+
+  useLayoutEffect(() => {
+    if (!selection || selectionActionMode !== 'floating' || !selectionActionRef.current) { setSelectionActionPosition(undefined); return }
     const visual = window.visualViewport
     const toolbarBottom = document.querySelector('.reader-header')?.getBoundingClientRect().bottom ?? 0
     setSelectionActionPosition(positionSelectionAction(selection.rect,
       selectionActionRef.current.getBoundingClientRect(),
       { width: Math.min(visual?.width ?? window.innerWidth, window.innerWidth),
         height: Math.min(visual?.height ?? window.innerHeight, window.innerHeight) }, toolbarBottom) ?? undefined)
-  }, [selection])
+  }, [selection, selectionActionMode])
 
   useEffect(() => {
     let active = true
     progressSuppressed.current = true
     previewOpen.current = false
     vocabularyOpen.current = false
+    selectionRef.current = undefined
+    setSelection(undefined); setSelectionActionPosition(undefined); setSelectionMessage('')
+    window.getSelection()?.removeAllRanges()
     setData(null); setLoadError(''); setRequiredReview(undefined); setSaveState('Saved'); setConflict(undefined)
     void readingPositionSync.wait(book.id).then(() => getReader(book.id, chapter.id)).then(result => {
       if (!active) return
@@ -286,27 +328,30 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     let settleTimer: number | undefined
     let selecting = false
     let lastPointerType = 'mouse'
-    const hideAction = () => { setSelection(undefined); setSelectionActionPosition(undefined) }
+    const prepareActionUpdate = () => setSelectionActionPosition(undefined)
     const captureSelection = () => {
       if ((vocabularyOpen.current && vocabularyModeRef.current !== 'side') || !articleRef.current) return
       const browserSelection = window.getSelection()
       if (!browserSelection || browserSelection.rangeCount === 0 || browserSelection.isCollapsed) {
-        setSelection(undefined)
+        clearSelectionAction()
         setSelectionMessage('')
         return
       }
       const result = selectionAnchor(browserSelection.getRangeAt(0), articleRef.current)
-      setSelection(result.anchor)
+      if (result.anchor) {
+        selectionRef.current = result.anchor
+        setSelection(result.anchor)
+      } else clearSelectionAction()
       setSelectionMessage(result.error ?? '')
     }
     const scheduleCapture = (delay?: number) => {
       window.clearTimeout(settleTimer)
-      hideAction()
+      prepareActionUpdate()
       settleTimer = window.setTimeout(captureSelection, delay ?? (lastPointerType === 'touch' ? 280 : 90))
     }
     const onPointerDown = (event: PointerEvent) => {
       if (!articleRef.current?.contains(event.target as Node)) return
-      selecting = true; lastPointerType = event.pointerType || 'mouse'; window.clearTimeout(settleTimer); hideAction()
+      selecting = true; lastPointerType = event.pointerType || 'mouse'; window.clearTimeout(settleTimer); prepareActionUpdate()
     }
     const onPointerEnd = () => {
       if (!selecting) return
@@ -314,7 +359,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     }
     const onSelectionChange = () => {
       if (vocabularyOpen.current && vocabularyModeRef.current !== 'side') return
-      if (selecting) { window.clearTimeout(settleTimer); hideAction(); return }
+      if (selecting) { window.clearTimeout(settleTimer); prepareActionUpdate(); return }
       scheduleCapture()
     }
     const onViewportChange = () => scheduleCapture(lastPointerType === 'touch' ? 220 : 80)
@@ -336,6 +381,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       window.removeEventListener('resize', onViewportChange)
       window.visualViewport?.removeEventListener('resize', onViewportChange)
       window.visualViewport?.removeEventListener('scroll', onViewportChange)
+      window.getSelection()?.removeAllRanges()
     }
   }, [])
 
@@ -397,15 +443,20 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
   const explainSelection = (captured = selection) => {
     if (!captured || vocabularyLoading) return
     const openingSidePanel = vocabularyModeRef.current === 'side' && !panelSelection
-    if (openingSidePanel) {
-      const anchor = captureLayoutAnchor(captured.paragraphId, captured.startOffset, captured.endOffset)
-      if (anchor) { pendingLayoutAnchor.current = anchor; progressSuppressed.current = true }
-    } else if (vocabularyModeRef.current !== 'side') progressSuppressed.current = true
+    const anchor = captureLayoutAnchor(captured.paragraphId, captured.startOffset, captured.endOffset)
+    if (anchor) pendingLayoutAnchor.current = anchor
+    if (openingSidePanel || vocabularyModeRef.current !== 'side') progressSuppressed.current = true
     vocabularyOpen.current = true
     setPanelSelection(captured); setVocabularyLookup(undefined); setVocabularyError(''); setVocabularyErrorCode(undefined); setVocabularyErrorSource(undefined)
+    selectionRef.current = undefined
     setSelection(undefined); setSelectionActionPosition(undefined)
     window.getSelection()?.removeAllRanges()
     void runVocabularyRequest(() => explainVocabulary(book.id, captured))
+  }
+
+  const dismissSelection = () => {
+    clearSelectionAction(true)
+    setSelectionMessage('')
   }
 
   const closeVocabulary = () => {
@@ -415,6 +466,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       progressSuppressed.current = true
     }
     vocabularyRequest.current.invalidate()
+    selectionRef.current = undefined
     setPanelSelection(undefined); setSelection(undefined); setVocabularyLookup(undefined); setVocabularyError(''); setVocabularyErrorCode(undefined); setVocabularyErrorSource(undefined); setVocabularyLoading(false)
     vocabularyOpen.current = false
     if (!closingSidePanel || !pendingLayoutAnchor.current)
@@ -454,7 +506,9 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       {(loadError || requiredReview) && <div className="practice-actions"><button className="secondary-button" onClick={onBack}>Back to contents</button>{requiredReview && <button className="primary" onClick={() => onRequiredReview(requiredReview.id)}>Review {requiredReview.title ?? 'the required chapter'}</button>}</div>}
     </main>
   </div>
-  return <div className={`reader-screen theme-${theme}${panelSelection && vocabularyMode === 'side' ? ' vocabulary-side-open' : ''}`}>
+  const activeSelection = selection && (!panelSelection || vocabularyMode === 'side') ? selection : undefined
+  return <div className={`reader-screen theme-${theme}${panelSelection && vocabularyMode === 'side' ? ' vocabulary-side-open' : ''}${activeSelection && selectionActionMode === 'bar' ? ' selection-bar-open' : ''}`}
+    style={activeSelection && selectionActionMode === 'bar' ? { '--selection-bar-space': `${selectionBarHeight}px` } as React.CSSProperties : undefined}>
     <header className="reader-header">
       <button className="back" onClick={onBack}>← <span>Contents</span></button>
       <div className="reader-title"><strong>{chapter.title}</strong><span>{book.title}</span></div>
@@ -475,11 +529,16 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       </article>
       {requiresChapterReview(chapter) && book.contentsOrigin !== 'continuous' && <div className="review-invitation"><p className="eyebrow">Understanding check</p><h2>Finished this section?</h2><p>Answer three short questions and summarise the key ideas in your own words.</p><button className="primary" onClick={onReview}>{book.contentsOrigin === 'appCreated' ? 'Review this section' : 'Review this chapter'}</button></div>}
     </main>
-    {selection && (!panelSelection || vocabularyMode === 'side') && <button ref={selectionActionRef} className={`explain-selection explain-${selectionActionPosition?.placement ?? 'above'}`}
+    {activeSelection && selectionActionMode === 'floating' && <button ref={selectionActionRef} className={`explain-selection explain-${selectionActionPosition?.placement ?? 'above'}`}
       style={selectionActionPosition ? { left: selectionActionPosition.left, top: selectionActionPosition.top } : { visibility: 'hidden' }}
-      onPointerDown={event => event.preventDefault()} onClick={() => explainSelection(selection)}>
-      {selection.expandedFrom ? `Explain “${selection.selectedText}”` : 'Explain'}
+      onPointerDown={event => event.preventDefault()} onClick={() => explainSelection(activeSelection)}>
+      {activeSelection.expandedFrom ? `Explain “${activeSelection.selectedText}”` : 'Explain'}
     </button>}
+    {activeSelection && selectionActionMode === 'bar' && <aside ref={selectionBarRef} className="mobile-selection-bar" role="toolbar" aria-label="Selected text actions">
+      <span className="mobile-selection-text"><span className="sr-only">Selected text: </span>{activeSelection.selectedText}</span>
+      <button className="mobile-selection-explain" onPointerDown={event => event.preventDefault()} onClick={() => explainSelection(activeSelection)}>Explain</button>
+      <button className="mobile-selection-dismiss" aria-label="Dismiss selection" onPointerDown={event => event.preventDefault()} onClick={dismissSelection}>×</button>
+    </aside>}
     {selectionMessage && !selection && <div className="selection-message" role="status">{selectionMessage}</div>}
     {conflict && <aside className="sync-conflict" role="alert"><strong>Your reading position has changed since this view was loaded.</strong><span>Your place on this device is still saved locally.</span><div><button className="text-button" onClick={useServerProgress}>Use saved progress</button><button className="primary" onClick={() => void keepLocalProgress()}>Keep this device’s place</button></div></aside>}
     <div className={`save-state ${saveState === 'Couldn’t sync' || saveState === 'Progress conflict' ? 'save-error' : ''}`} aria-live="polite"><span />{saveState}</div>

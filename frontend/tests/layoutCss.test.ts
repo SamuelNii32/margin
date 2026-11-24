@@ -60,6 +60,7 @@ test('shared interaction styling stays compact and divider-led', () => {
 
 test('phone layouts keep primary actions reachable without hiding overflow', () => {
   assert.match(css, /\.explain-selection\s*\{[^}]*max-width:\s*calc\(100vw - 24px\)[^}]*overflow-wrap:\s*anywhere/s)
+  assert.match(css, /\.mobile-selection-text\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s)
   assert.match(css, /@media \(max-width:\s*599\.98px\)[\s\S]*\.upload-card \.primary\s*\{[^}]*width:\s*100%[^}]*min-height:\s*44px/s)
   assert.match(css, /@media \(max-width:\s*599\.98px\)[\s\S]*\.sticky-save\s*\{[^}]*flex-direction:\s*column/s)
   assert.match(css, /@media \(max-width:\s*420px\)[\s\S]*\.book-row\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s)

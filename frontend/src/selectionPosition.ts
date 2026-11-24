@@ -16,6 +16,10 @@ export const wideReaderLayoutWidth = wideReaderLayout.textWidth + wideReaderLayo
   + wideReaderLayout.sourceWidth + wideReaderLayout.vocabularyGap + wideReaderLayout.vocabularyWidth
 export const wideReaderLayoutBreakpoint = wideReaderLayoutWidth + wideReaderLayout.outerPadding * 2
 
+export function selectionActionPresentation(viewportWidth: number, coarsePointer = false) {
+  return viewportWidth <= 760 || coarsePointer ? 'bar' as const : 'floating' as const
+}
+
 export function vocabularyPresentation(viewportWidth: number) {
   if (viewportWidth < vocabularySheetBreakpoint) return 'sheet' as const
   return viewportWidth >= wideReaderLayoutBreakpoint ? 'side' as const : 'card' as const

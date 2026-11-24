@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Margin selection action fixture</title>
+    <link rel="stylesheet" href="../../src/styles.css" />
+    <style>[hidden] { display: none !important; }</style>
+  </head>
+  <body>
+    <div id="reader" class="reader-screen theme-warm">
+      <header class="reader-header">
+        <button class="back">← <span>Contents</span></button>
+        <div class="reader-title"><strong>Selection fixture</strong><span>Isolated book</span></div>
+        <div class="reader-controls"><button class="reader-notes">Notes</button></div>
+      </header>
+      <main class="reading-column">
+        <div class="reading-heading"><p class="eyebrow">Isolated reader</p><h1>Reading with attention</h1><p>Deterministic selectable text</p></div>
+        <article id="article" class="prose" style="--reader-size: 21px">
+          <div class="paragraph-wrap"><p data-paragraph-id="top" data-page-number="1">Careful readers notice how a durable idea changes meaning in its surrounding sentence.</p><button class="page-reference">p. 1</button></div>
+          <div class="paragraph-wrap"><p data-paragraph-id="middle" data-page-number="2">Adjusting the selection handles should replace the captured phrase without moving the paragraph.</p><button class="page-reference">p. 2</button></div>
+          <div style="height: 72vh" aria-hidden="true"></div>
+          <div class="paragraph-wrap"><p data-paragraph-id="bottom" data-page-number="3">The last lines of the book remain reachable above the reserved selection action.</p><button class="page-reference">p. 3</button></div>
+        </article>
+      </main>
+      <button id="floating" class="explain-selection" hidden>Explain</button>
+      <aside id="bar" class="mobile-selection-bar" role="toolbar" aria-label="Selected text actions" hidden>
+        <span class="mobile-selection-text"><span class="sr-only">Selected text: </span><span id="selected"></span></span>
+        <button id="explain" class="mobile-selection-explain">Explain</button>
+        <button id="dismiss" class="mobile-selection-dismiss" aria-label="Dismiss selection">×</button>
+      </aside>
+      <div id="result" class="selection-message" role="status" hidden></div>
+    </div>
+    <script>
+      const reader = document.querySelector('#reader')
+      const article = document.querySelector('#article')
+      const bar = document.querySelector('#bar')
+      const floating = document.querySelector('#floating')
+      const selected = document.querySelector('#selected')
+      const result = document.querySelector('#result')
+      let captured
+      let calls = 0
+
+      const mode = () => innerWidth <= 760 || matchMedia('(any-pointer: coarse)').matches ? 'bar' : 'floating'
+      const render = () => {
+        const showBar = Boolean(captured) && mode() === 'bar'
+        const showFloating = Boolean(captured) && mode() === 'floating'
+        bar.hidden = !showBar
+        floating.hidden = !showFloating
+        reader.classList.toggle('selection-bar-open', showBar)
+        if (showBar) {
+          selected.textContent = captured.selectedText
+          reader.style.setProperty('--selection-bar-space', `${Math.ceil(bar.getBoundingClientRect().height)}px`)
+        }
+        if (showFloating) requestAnimationFrame(() => {
+          const size = floating.getBoundingClientRect()
+          floating.style.left = `${Math.max(10, Math.min(innerWidth - size.width - 10, captured.rect.left + captured.rect.width / 2 - size.width / 2))}px`
+          floating.style.top = `${Math.max(86, captured.rect.top - size.height - 10)}px`
+        })
+      }
+      const capture = () => {
+        const current = getSelection()
+        const range = current && current.rangeCount && !current.isCollapsed ? current.getRangeAt(0) : undefined
+        const paragraph = range?.startContainer.parentElement?.closest('[data-paragraph-id]')
+        const sameParagraph = paragraph && paragraph === range?.endContainer.parentElement?.closest('[data-paragraph-id]') && article.contains(paragraph)
+        const text = sameParagraph ? range.toString().trim() : ''
+        captured = text && /[\p{L}\p{N}]/u.test(text) && text.length <= 160 ? {
+          paragraphId: paragraph.dataset.paragraphId,
+          selectedText: text,
+          startOffset: range.startOffset,
+          endOffset: range.endOffset,
+          rect: range.getBoundingClientRect(),
+        } : undefined
+        render()
+      }
+      const clear = () => {
+        captured = undefined
+        getSelection()?.removeAllRanges()
+        result.hidden = true
+        render()
+      }
+      document.addEventListener('selectionchange', capture)
+      addEventListener('resize', render)
+      document.querySelector('#dismiss').addEventListener('pointerdown', event => event.preventDefault())
+      document.querySelector('#dismiss').addEventListener('click', clear)
+      document.querySelector('#explain').addEventListener('pointerdown', event => event.preventDefault())
+      document.querySelector('#explain').addEventListener('click', () => {
+        const submitted = captured
+        if (!submitted) return
+        calls++
+        result.textContent = `Captured “${submitted.selectedText}” from ${submitted.paragraphId} (${submitted.startOffset}–${submitted.endOffset}); request ${calls}.`
+        result.hidden = false
+        captured = undefined
+        getSelection()?.removeAllRanges()
+        render()
+      })
+      floating.addEventListener('pointerdown', event => event.preventDefault())
+      floating.addEventListener('click', () => document.querySelector('#explain').click())
+
+      window.fixture = {
+        select(paragraphId, start, end) {
+          const paragraph = article.querySelector(`[data-paragraph-id="${paragraphId}"]`)
+          const range = document.createRange()
+          range.setStart(paragraph.firstChild, start)
+          range.setEnd(paragraph.firstChild, end)
+          const current = getSelection()
+          current.removeAllRanges()
+          current.addRange(range)
+          capture()
+        },
+        state: () => ({ captured, calls, mode: mode(), barVisible: !bar.hidden, floatingVisible: !floating.hidden, scrollY, scrollHeight: document.documentElement.scrollHeight, innerHeight,
+          barTop: bar.hidden ? null : bar.getBoundingClientRect().top,
+          lastLineBottom: article.querySelector('[data-paragraph-id="bottom"]').getBoundingClientRect().bottom,
+          scrollWidth: document.documentElement.scrollWidth }),
+      }
+
+      const params = new URLSearchParams(location.search)
+      if (params.get('theme')) reader.className = `reader-screen theme-${params.get('theme')}`
+      if (params.get('font')) article.style.setProperty('--reader-size', `${Number(params.get('font'))}px`)
+      const requested = params.get('select')?.split(':')
+      if (requested?.length === 3) {
+        window.fixture.select(requested[0], Number(requested[1]), Number(requested[2]))
+        if (params.get('bottom') === 'true') {
+          const reachLastLine = () => {
+            document.documentElement.style.scrollBehavior = 'auto'
+            article.querySelector('[data-paragraph-id="bottom"]').scrollIntoView({ block: 'center' })
+          }
+          requestAnimationFrame(() => requestAnimationFrame(reachLastLine))
+          setTimeout(reachLastLine, 250)
+        }
+        if (params.get('action') === 'explain') document.querySelector('#explain').click()
+      }
+    </script>
+  </body>
+</html>
