@@ -14,7 +14,7 @@ using Microsoft.Extensions.Options;
 namespace Margin.Api.ChapterReviews;
 
 public sealed record ChapterReviewGenerationInput(string SectionTitle, IReadOnlyList<ReviewParagraph> Paragraphs, string Coverage);
-public sealed record ReviewParagraph(Guid Id, int Page, string Text);
+public sealed record ReviewParagraph(string Id, int Page, string Text);
 public sealed record ChapterReviewGenerationOutput(IReadOnlyList<GeneratedReviewQuestion> Questions, string SummaryPrompt, string SummaryGuide);
 public sealed record GeneratedReviewQuestion(string Prompt, string AnswerGuide, IReadOnlyList<Guid> SourceParagraphIds);
 public sealed record ChapterReviewAssessmentInput(string Kind, string Prompt, string SourceText, string Answer, string AnswerGuide, IReadOnlyList<Guid> SourceParagraphIds);
@@ -85,11 +85,14 @@ public sealed class ChapterReviewService
 
         try
         {
+            var sourceReferences = paragraphs
+                .Select((paragraph, index) => new SourceReference($"p{index + 1}", paragraph))
+                .ToArray();
             var input = new ChapterReviewGenerationInput(chapter.Title,
-                paragraphs.Select(x => new ReviewParagraph(x.Id, x.PageNumber, x.Text)).ToArray(),
-                "Use every supplied paragraph as source coverage; never silently omit later text. Cite only supplied paragraph IDs.");
+                sourceReferences.Select(x => new ReviewParagraph(x.Label, x.Paragraph.PageNumber, x.Paragraph.Text)).ToArray(),
+                "Use every supplied paragraph as source coverage; never silently omit later text. Cite only the supplied paragraph labels exactly as written.");
             var raw = await ai.CompleteStructuredAsync("chapter_review_generation", input, ct);
-            var output = ParseGeneration(raw, paragraphs.Select(x => x.Id).ToHashSet());
+            var output = ParseGeneration(raw, sourceReferences.ToDictionary(x => x.Label, x => x.Paragraph.Id, StringComparer.Ordinal));
             return await PersistGenerationAsync(ownerId, bookId, review.Id, requestId, output, paragraphs, ct);
         }
         catch (Exception ex) when (ex is AiProviderException or ReviewGenerationValidationException or InvalidDataException or JsonException)
@@ -386,11 +389,42 @@ public sealed class ChapterReviewService
         AiProviderException { Code: "ai_refused" } => "provider_refusal",
         _ => "none"
     };
-    private static ChapterReviewGenerationOutput ParseGeneration(string raw, HashSet<Guid> allowed)
+    private static ChapterReviewGenerationOutput ParseGeneration(string raw, IReadOnlyDictionary<string, Guid> sourceReferences)
     {
-        var output = JsonSerializer.Deserialize<ChapterReviewGenerationOutput>(raw, JsonOptions)
+        var output = JsonSerializer.Deserialize<ProviderChapterReviewGenerationOutput>(raw, JsonOptions)
             ?? throw new ReviewGenerationValidationException("missing_content");
-        return ValidateGeneration(output, allowed);
+        if (output.Questions is null) throw new ReviewGenerationValidationException("missing_questions");
+        if (output.Questions.Count != 3) throw new ReviewGenerationValidationException("wrong_question_count");
+        var questions = new List<GeneratedReviewQuestion>(output.Questions.Count);
+        foreach (var question in output.Questions)
+        {
+            if (question is null) throw new ReviewGenerationValidationException("missing_question");
+            if (string.IsNullOrWhiteSpace(question.Prompt)) throw new ReviewGenerationValidationException("empty_question_prompt");
+            if (string.IsNullOrWhiteSpace(question.AnswerGuide)) throw new ReviewGenerationValidationException("empty_answer_guide");
+            if (question.SourceParagraphIds is null || question.SourceParagraphIds.Count == 0)
+                throw new ReviewGenerationValidationException("missing_source_paragraph_ids");
+
+            var paragraphIds = new List<Guid>(question.SourceParagraphIds.Count);
+            foreach (var sourceReference in question.SourceParagraphIds)
+            {
+                if (!IsCanonicalSourceReference(sourceReference))
+                    throw new ReviewGenerationValidationException("malformed_source_paragraph_id");
+                if (!sourceReferences.TryGetValue(sourceReference, out var paragraphId))
+                    throw new ReviewGenerationValidationException("unknown_source_paragraph_id");
+                paragraphIds.Add(paragraphId);
+            }
+            questions.Add(new GeneratedReviewQuestion(question.Prompt, question.AnswerGuide, paragraphIds));
+        }
+        if (string.IsNullOrWhiteSpace(output.SummaryPrompt)) throw new ReviewGenerationValidationException("empty_summary_prompt");
+        if (string.IsNullOrWhiteSpace(output.SummaryGuide)) throw new ReviewGenerationValidationException("empty_summary_guide");
+        return new ChapterReviewGenerationOutput(questions, output.SummaryPrompt, output.SummaryGuide);
+    }
+    private static bool IsCanonicalSourceReference(string? value)
+    {
+        if (value is null || value.Length < 2 || value[0] != 'p' || value[1] == '0') return false;
+        for (var index = 1; index < value.Length; index++)
+            if (value[index] is < '0' or > '9') return false;
+        return true;
     }
     private static ChapterReviewGenerationOutput ValidateGeneration(ChapterReviewGenerationOutput output, HashSet<Guid> allowed)
     {
@@ -465,6 +499,11 @@ public sealed class ChapterReviewService
 
     private sealed record GenerationRecovery(Guid OwnerId, Guid BookId, Guid ReviewId, Guid AttemptId,
         ChapterReviewGenerationOutput Output, DateTimeOffset ExpiresAt);
+    private sealed record SourceReference(string Label, Paragraph Paragraph);
+    private sealed record ProviderChapterReviewGenerationOutput(
+        IReadOnlyList<ProviderGeneratedReviewQuestion> Questions, string SummaryPrompt, string SummaryGuide);
+    private sealed record ProviderGeneratedReviewQuestion(
+        string Prompt, string AnswerGuide, IReadOnlyList<string> SourceParagraphIds);
 
     private sealed class ReviewGenerationValidationException(string reason) : Exception
     {

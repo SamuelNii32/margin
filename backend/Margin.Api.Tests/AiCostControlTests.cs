@@ -184,6 +184,32 @@ public sealed class AiCostControlTests
         Assert.Equal(4500, payload.RootElement.GetProperty("max_completion_tokens").GetInt32());
     }
 
+    [Fact]
+    public async Task Chapter_generation_schema_requires_canonical_request_local_source_labels()
+    {
+        string? requestJson = null;
+        var handler = new RecordingHandler(async request =>
+        {
+            requestJson = await request.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}""", Encoding.UTF8, "application/json")
+            };
+        });
+        var client = new OpenAiCompatibleAiClient(new HttpClient(handler), Options.Create(new AiOptions
+        {
+            ChatCompletionsEndpoint = "https://example.invalid/v1/chat/completions", ApiKey = "placeholder", Model = "bounded-model"
+        }), new CapturingLogger<OpenAiCompatibleAiClient>(), new AiCallCounter());
+
+        await client.CompleteStructuredAsync("chapter_review_generation", new { paragraphs = new[] { new { id = "p1", text = "fixture" } } }, TestContext.Current.CancellationToken);
+
+        using var payload = JsonDocument.Parse(requestJson!);
+        var pattern = payload.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema")
+            .GetProperty("properties").GetProperty("questions").GetProperty("items").GetProperty("properties")
+            .GetProperty("sourceParagraphIds").GetProperty("items").GetProperty("pattern").GetString();
+        Assert.Equal("^p[1-9][0-9]*$", pattern);
+    }
+
     private sealed class CountingBudget(int limit) : IAiCallBudget
     {
         public int Reservations { get; private set; }

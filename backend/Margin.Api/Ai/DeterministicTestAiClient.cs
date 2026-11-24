@@ -17,8 +17,8 @@ public sealed class DeterministicTestAiClient : IAiClient
         if (string.Equals(operation, "chapter_review_generation", StringComparison.Ordinal))
         {
             var paragraphs = ReadElement(json, "paragraphs", "Paragraphs").EnumerateArray().ToArray();
-            var ids = paragraphs.Select(x => ReadElement(x, "id", "Id").GetGuid()).Take(3).ToArray();
-            while (ids.Length < 3) ids = ids.Append(ReadElement(paragraphs[0], "id", "Id").GetGuid()).ToArray();
+            var ids = paragraphs.Select(x => ReadElement(x, "id", "Id").GetString()!).Take(3).ToArray();
+            while (ids.Length < 3) ids = ids.Append(ReadElement(paragraphs[0], "id", "Id").GetString()!).ToArray();
             return JsonSerializer.Serialize(new
             {
                 questions = new[]

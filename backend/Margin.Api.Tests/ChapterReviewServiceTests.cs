@@ -387,6 +387,7 @@ public sealed class ChapterReviewServiceTests : IDisposable
     [InlineData("empty_answer_guide", "empty_answer_guide")]
     [InlineData("missing_source_paragraph_ids", "missing_source_paragraph_ids")]
     [InlineData("unknown_source_paragraph_id", "unknown_source_paragraph_id")]
+    [InlineData("malformed_source_paragraph_id", "malformed_source_paragraph_id")]
     [InlineData("empty_summary_prompt", "empty_summary_prompt")]
     [InlineData("empty_summary_guide", "empty_summary_guide")]
     public async Task Generation_validation_logs_only_a_fixed_reason_code(string scenario, string expectedReason)
@@ -407,6 +408,48 @@ public sealed class ChapterReviewServiceTests : IDisposable
             Assert.Contains("jsonLineNumber=0", log, StringComparison.Ordinal);
             Assert.Contains("jsonBytePosition=1", log, StringComparison.Ordinal);
         }
+        Assert.Equal(1, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Generation_uses_request_local_labels_and_maps_valid_references_back_to_paragraph_ids()
+    {
+        await using var db = new MarginDbContext(options);
+        var ai = new CapturingSourceReferenceAiClient();
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        Assert.Equal("ready", review!.GenerationStatus);
+        Assert.Equal(["p1", "p2", "p3"], ai.SuppliedReferences);
+        Assert.DoesNotContain(paragraphIds, id => ai.SerializedInput.Contains(id.ToString(), StringComparison.OrdinalIgnoreCase));
+        var stored = await db.ChapterReviewQuestions.OrderBy(x => x.Order).ToArrayAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(paragraphIds, stored.SelectMany(x => JsonSerializer.Deserialize<Guid[]>(x.SourceParagraphIdsJson)!).ToArray());
+        Assert.Equal(1, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Out_of_chapter_paragraph_cannot_be_referenced_by_a_generation_label()
+    {
+        var outsideId = Guid.NewGuid();
+        await using var db = new MarginDbContext(options);
+        db.Paragraphs.Add(new Paragraph
+        {
+            Id = outsideId, BookId = bookId, ReadingOrder = 3, PageNumber = 4,
+            PageParagraphIndex = 0, Text = "This paragraph belongs to the next section."
+        });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var ai = new CapturingSourceReferenceAiClient("p4");
+        var logger = new RecordingLogger<ChapterReviewService>();
+        var service = new ChapterReviewService(db, ai, new EphemeralDataProtectionProvider(), Options.Create(new AiOptions()), TimeProvider.System, logger);
+
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        Assert.Equal("failed", review!.GenerationStatus);
+        Assert.Equal(["p1", "p2", "p3"], ai.SuppliedReferences);
+        Assert.DoesNotContain(outsideId.ToString(), ai.SerializedInput, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(logger.Messages, message => message.Contains("validationReason=unknown_source_paragraph_id", StringComparison.Ordinal));
+        Assert.Empty(await db.ChapterReviewQuestions.ToArrayAsync(TestContext.Current.CancellationToken));
         Assert.Equal(1, ai.Calls);
     }
 
@@ -522,21 +565,50 @@ public sealed class ChapterReviewServiceTests : IDisposable
     private string InvalidGeneration(string scenario)
     {
         if (scenario == "invalid_json") return "{";
-        var questions = paragraphIds.Select((id, index) => new GeneratedReviewQuestion(
-            $"SENSITIVE_GENERATED_TEXT question {index + 1}", $"Guide {index + 1}", [id])).ToArray();
-        var output = new ChapterReviewGenerationOutput(questions, "Summarise the section.", "Include the central idea.");
+        var questions = Enumerable.Range(1, 3).Select(index => new ProviderQuestionFixture(
+            $"SENSITIVE_GENERATED_TEXT question {index}", $"Guide {index}", [$"p{index}"])).ToArray();
+        var output = new ProviderGenerationFixture(questions, "Summarise the section.", "Include the central idea.");
         output = scenario switch
         {
             "wrong_question_count" => output with { Questions = questions.Take(2).ToArray() },
             "empty_question_prompt" => output with { Questions = [questions[0] with { Prompt = " " }, questions[1], questions[2]] },
             "empty_answer_guide" => output with { Questions = [questions[0] with { AnswerGuide = " " }, questions[1], questions[2]] },
             "missing_source_paragraph_ids" => output with { Questions = [questions[0] with { SourceParagraphIds = [] }, questions[1], questions[2]] },
-            "unknown_source_paragraph_id" => output with { Questions = [questions[0] with { SourceParagraphIds = [Guid.NewGuid()] }, questions[1], questions[2]] },
+            "unknown_source_paragraph_id" => output with { Questions = [questions[0] with { SourceParagraphIds = ["p4"] }, questions[1], questions[2]] },
+            "malformed_source_paragraph_id" => output with { Questions = [questions[0] with { SourceParagraphIds = [paragraphIds[0].ToString()] }, questions[1], questions[2]] },
             "empty_summary_prompt" => output with { SummaryPrompt = " " },
             "empty_summary_guide" => output with { SummaryGuide = " " },
             _ => throw new ArgumentOutOfRangeException(nameof(scenario))
         };
         return JsonSerializer.Serialize(output);
+    }
+
+    private sealed record ProviderGenerationFixture(
+        IReadOnlyList<ProviderQuestionFixture> Questions, string SummaryPrompt, string SummaryGuide);
+    private sealed record ProviderQuestionFixture(
+        string Prompt, string AnswerGuide, IReadOnlyList<string> SourceParagraphIds);
+
+    private sealed class CapturingSourceReferenceAiClient(string? returnedReference = null) : IAiClient
+    {
+        public int Calls { get; private set; }
+        public bool IsConfigured => true;
+        public string ProviderLabel => "test";
+        public string Model => "test";
+        public string SerializedInput { get; private set; } = "";
+        public string[] SuppliedReferences { get; private set; } = [];
+
+        public Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            Calls++;
+            SerializedInput = JsonSerializer.Serialize(input);
+            var inputJson = JsonSerializer.SerializeToElement(input, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            SuppliedReferences = inputJson.GetProperty("paragraphs").EnumerateArray()
+                .Select(paragraph => paragraph.GetProperty("id").GetString()!).ToArray();
+            var questions = SuppliedReferences.Take(3).Select((reference, index) => new ProviderQuestionFixture(
+                $"Question {index + 1}", $"Guide {index + 1}", [index == 0 && returnedReference is not null ? returnedReference : reference])).ToArray();
+            return Task.FromResult(JsonSerializer.Serialize(new ProviderGenerationFixture(
+                questions, "Summarise the section.", "Include the central idea.")));
+        }
     }
 
     private sealed class StaticReviewAiClient(string output) : IAiClient
