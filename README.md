@@ -69,6 +69,8 @@ The authoritative Render release runbook is [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT
 
 Production uses Supabase email/password sessions in the browser and validates the bearer JWT in the ASP.NET API. Public registration is not exposed by Margin; create or invite the one account in the Supabase dashboard. The API compares the verified `sub` claim with the configured owner UUID, so no request body or query parameter can choose an owner.
 
+Margin does not use Supabase's database REST or GraphQL Data API. The browser Supabase client is Auth-only; all application-table access goes from the ASP.NET API directly to PostgreSQL through EF Core/Npgsql. Private Storage uses the separate server-side Storage API. Keep the Supabase Data API disabled and do not grant `anon`, `authenticated`, or `service_role` direct privileges on Margin-owned tables. A future migration that creates a PostgreSQL function in `public` must explicitly revoke its privileges from browser/Data API roles; do not globally alter function defaults because that could affect Supabase-managed schemas.
+
 Set production backend secrets with user-secrets locally or your host's secret store (never commit them):
 
 ```powershell

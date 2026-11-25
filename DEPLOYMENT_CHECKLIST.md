@@ -186,8 +186,28 @@ Before moving local books or enabling normal paid AI use, record actual results 
 - daily AI cap behavior and sanitized usage logs; and
 - save-recovery decryption after a real Render restart and deployment.
 
+## Supabase Data API containment and public-schema hardening — prepared 24 November 2026
+
+Margin does not use PostgREST, GraphQL, `supabase.from()`, or `supabase.rpc()`. The frontend Supabase client is used only for Auth session management; private PDFs use the separate Storage API through the backend; application data uses the backend's direct EF Core/Npgsql PostgreSQL connection.
+
+Immediate hosted containment is a dashboard-only change: open project `cqoahohbpojzthjjzeax`, go to **Integrations → Data API**, and turn **Enable Data API** off. This disables the generated database REST/GraphQL surface without disabling Auth or private Storage. This dashboard change has not been made by this repository task.
+
+Prepared migration `20261124120000_HardenPublicDataAccess` adds defense in depth for all thirteen Margin tables and `public.__EFMigrationsHistory`. It revokes all table privileges from `PUBLIC`, `anon`, `authenticated`, and `service_role`; enables RLS with no permissive policies; and changes `postgres` default privileges so future public tables and sequences are not exposed to those roles. PostgreSQL's built-in `PUBLIC EXECUTE` default for functions is global and cannot be reduced with a schema-scoped default privilege; a global change could affect future Supabase-managed functions, so any future Margin migration that creates a public function must revoke its privileges explicitly. The migration does not use `FORCE ROW LEVEL SECURITY`, grant browser access, or reference Supabase-managed schemas. The backend must continue using the reviewed direct PostgreSQL owner/BYPASSRLS role.
+
+The secure local helper now audits table grant and RLS metadata, includes EF migration history, fingerprints that security state in its version-4 manifest, and refuses to prepare this migration when the connected backend/migration role cannot bypass RLS. Run the read-only audit before considering Apply:
+
+```powershell
+pwsh -File .tmp\prepare-supabase.ps1 -Mode Inspect
+```
+
+The 24 November Inspect artifact with SHA-256 `7d2885e91e16a7e83dd5df24f02ac50382217603a2b79cdb8915e7ab058d20a3` was invalidated during review because it contained the ineffective schema-scoped function default-privilege statement. A fresh read-only hosted Inspect on 25 November found 16 authoritative migrations, 15 applied, and only `20261124120000_HardenPublicDataAccess` pending. Its corrected SQL SHA-256 is `5b2ac6c1d140bf9ad840ad604fd9085919c224ec587d386bde3a583ad4975f07`, matching the reviewed local artifact.
+
+The hosted Inspect connection resolved to `current_user=postgres` with RLS bypass, and the verified hosted backup metadata records `postgres` as owner of all fourteen audited tables. Render's configured database username was separately confirmed as the matching `postgres.<project-ref>` Session-pooler identity, so the running backend retains owner/BYPASSRLS access after RLS is enabled.
+
+No hosted grants, RLS flags, migration history, rows, Auth settings, Storage configuration, Data API setting, or Render setting were changed during preparation.
+
 ## Missing setup and exact next action
 
-Still missing: application of the reviewed `20261117185003_AddChapterReviewFailureRecovery` hosted migration, verification of all 15 history rows, Render workspace/repository access, all `sync: false` values, Blueprint API/dashboard validation, and the hosted acceptance matrix. The database migration is the first release gate; do not deploy the new API before it passes.
+Still missing: explicit application of the inspected `20261124120000_HardenPublicDataAccess` migration only after the reviewed backup/manifest gate, verification of all 16 history rows, and the remaining hosted acceptance matrix. The database migration is the first release gate; do not deploy an API build that assumes this hardening before it passes.
 
 The next dashboard action, only when deployment is authorized, is: **Render Dashboard → New → Blueprint → connect the private GitHub repository → select `main` containing root `render.yaml` → review the US$7.25/month plan and enter the prompted values.** Do not click Apply during this source-control step.
