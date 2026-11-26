@@ -1,6 +1,6 @@
 # Margin private deployment checklist — Render
 
-Audit date: 15 November 2026
+Audit date: 26 November 2026
 Scope: configuration, local verification, and the explicitly authorized Supabase schema migration. No Render resource was provisioned or deployed; no credential, Storage object, AI call, or real book was changed.
 
 ## Release verdict
@@ -84,7 +84,7 @@ Optional AI overrides such as `Ai__ReasoningEffort`, `Ai__TimeoutSeconds`, and `
 
 ### API — fixed or automatically wired by the Blueprint
 
-`ASPNETCORE_ENVIRONMENT`, `PORT`, `ASPNETCORE_FORWARDEDHEADERS_ENABLED`, `Database__ApplyMigrationsOnStartup`, `DataProtection__KeysPath`, `DocumentStorage__Provider`, `SupabaseAuth__Audience`, `SupabaseStorage__Bucket`, `Ai__ProviderLabel`, `Ai__DailyCallLimit`, `AllowedHosts`, and `Cors__Origins__0`.
+`ASPNETCORE_ENVIRONMENT`, `PORT`, `ASPNETCORE_FORWARDEDHEADERS_ENABLED`, `Database__ApplyMigrationsOnStartup`, `DataProtection__KeysPath`, `DocumentStorage__Provider`, `SupabaseAuth__Audience`, `SupabaseStorage__Bucket`, `Ai__ProviderLabel`, `Ai__DailyCallLimit`, `Ai__ChapterReviewGenerationMaxOutputTokens`, `Ai__ChapterReviewGenerationTimeoutSeconds`, `Ai__ChapterReviewAssessmentBatchMaxOutputTokens`, `Ai__ChapterReviewAssessmentBatchTimeoutSeconds`, `Ai__ChapterReviewFeedbackExplanationMaxOutputTokens`, `Ai__ChapterReviewFeedbackExplanationTimeoutSeconds`, `AllowedHosts`, and `Cors__Origins__0`.
 
 Review `Ai__DailyCallLimit=100` against the intended spending budget before the first paid provider smoke test. The cap is stored in PostgreSQL and counts actual provider attempts.
 
@@ -204,10 +204,41 @@ The 24 November Inspect artifact with SHA-256 `7d2885e91e16a7e83dd5df24f02ac5038
 
 The hosted Inspect connection resolved to `current_user=postgres` with RLS bypass, and the verified hosted backup metadata records `postgres` as owner of all fourteen audited tables. Render's configured database username was separately confirmed as the matching `postgres.<project-ref>` Session-pooler identity, so the running backend retains owner/BYPASSRLS access after RLS is enabled.
 
-No hosted grants, RLS flags, migration history, rows, Auth settings, Storage configuration, Data API setting, or Render setting were changed during preparation.
+Hosted update confirmed 26 November 2026: `20261124120000_HardenPublicDataAccess` was applied through the reviewed secure helper, and all **16** authoritative migrations were verified in order. The confirmation covers migration history and hardening; it does not claim that the Supabase Data API dashboard toggle or any later application migration was changed.
 
 ## Missing setup and exact next action
 
-Still missing: explicit application of the inspected `20261124120000_HardenPublicDataAccess` migration only after the reviewed backup/manifest gate, verification of all 16 history rows, and the remaining hosted acceptance matrix. The database migration is the first release gate; do not deploy an API build that assumes this hardening before it passes.
+Still missing: the remaining hosted acceptance matrix and application of the new review migration described below. Public-schema hardening is no longer a release blocker: all 16 migrations through `20261124120000_HardenPublicDataAccess` are applied and verified.
 
 The next dashboard action, only when deployment is authorized, is: **Render Dashboard → New → Blueprint → connect the private GitHub repository → select `main` containing root `render.yaml` → review the US$7.25/month plan and enter the prompted values.** Do not click Apply during this source-control step.
+# Unreleased practice/review work (verified locally 2026-11-26)
+
+The implementation is complete locally, but its application migration remains unapplied to hosted Supabase. Do not deploy either service until a fresh secure Inspect, backup, migration Apply, and history verification complete. The API build requires migration `20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations`; deploying it against the older schema will fail when review data is queried.
+
+Vocabulary target selection rules for this unreleased work:
+
+1. Filter Ready saved notes by owner and book, then by the selected section's inclusive paragraph range when section scope is used. A short section pool is never filled from another section.
+2. Deduplicate by normalized expression plus normalized contextual meaning, retaining the earliest saved occurrence as the session snapshot.
+3. Summarize the most recent completed outcome across Quick quiz, Write and explain, and a written skip. Incorrect meaning/usage is highest need; grammar-only difficulty or a skip is lower need; a later successful outcome clears an older failure priority.
+4. Fill in a repeating two-needs-practice/one-rotation pattern where candidates exist. Rotation candidates put never-practised first, then least-recently-practised. Equal candidates receive a SHA-256 tie key derived from the cryptographically random session request ID, so equal candidates vary between genuinely new sessions while a retried request is stable.
+5. If a new session would repeat the exact previous set for the same scope and an unused candidate exists, replace the last selected target. Small pools may repeat.
+6. Persist selected targets and order in the session. Resume, reload, explicit retry, and replacement-request retry read that snapshot and never reselect or call AI.
+
+Chapter-review release behavior:
+
+- Draft navigation makes no grading call. The initial submission grades the three questions and summary in one bounded provider request. Reopening saved work makes zero calls, and an intentional revision grades only the changed response.
+- Validated batch output is matched by stable item ID and committed atomically with the server-authoritative completion/unlock status. A database failure stores an account-bound, expiring Data Protection recovery payload. `Retry saving` persists that exact output and cannot regenerate it.
+- An ambiguous provider timeout retains its reservation and writing; refresh or an immediate retry cannot create a competing call. Any later retry is explicit and clearly identified as potentially making a new request.
+- `Explain this feedback` is explicit, source-grounded, bounded to 900 output tokens and 60 seconds, saved against the exact answer/feedback version, and reused on reopen. A revision cannot display the prior explanation. Explanation failure leaves the grade and feedback unchanged.
+
+The additive migration adds exactly 16 nullable columns to the already hardened `ChapterReviews`, `ChapterReviewAnswers`, and `ChapterReviewSummaryAttempts` tables. It creates no table, policy, grant, or RLS change and touches no Supabase-managed schema. Compiled EF discovery found 17 ordered migrations and no pending model change. Full idempotent SQL SHA-256: `34BB34F66468544B17E6E6F2D78909935E979649AC8CC425CF689B94B821EEB5`. All 17 migrations executed in a disposable local PostgreSQL schema; the 14-table security audit retained RLS, no policies/public privileges, future-table denial, and direct backend-owner CRUD access.
+
+Before deployment, rerun the authoritative hosted audit because the last hosted Inspect predated migration 17:
+
+```powershell
+pwsh -File .tmp\prepare-supabase.ps1 -Mode Inspect
+```
+
+Expected only after that read-only report confirms it: hosted history contains the 16 verified migrations through `20261124120000_HardenPublicDataAccess`, with only `20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations` pending. Review the new manifest/hash and backup before a separately authorized Apply. After Apply, verify all 17 IDs in order, rebuild/redeploy `margin-api`, then rebuild/redeploy `margin-web`. The Blueprint already carries the new operation-specific AI settings; no secret value changes are required.
+
+Local verification for this release: backend **241/241** tests passed; frontend **99/99** tests passed; the production frontend build passed with **171 modules**; compiled migration/model checks and isolated PostgreSQL execution passed. Deterministic browser fixtures were previously visually inspected at a phone breakpoint and maximized desktop width for answer overview, saved feedback explanation, long wrapping, reachable actions, and Back/Forward restoration. The latest attempt to rerun the browser journey was blocked because the browser-access host and isolated Playwright were unavailable. This does not claim an authenticated hosted journey, physical iPhone Safari, or real-provider grading quality.

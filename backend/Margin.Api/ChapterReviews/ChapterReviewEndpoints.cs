@@ -18,6 +18,10 @@ public static class ChapterReviewEndpoints
         group.MapPost("/{reviewId:guid}/questions/{questionId:guid}/submit", SubmitQuestion);
         group.MapPut("/{reviewId:guid}/summary/draft", DraftSummary);
         group.MapPost("/{reviewId:guid}/summary/submit", SubmitSummary);
+        group.MapPost("/{reviewId:guid}/submit", SubmitBatch);
+        group.MapPost("/{reviewId:guid}/retry-batch-save", RetryBatchSave);
+        group.MapPost("/{reviewId:guid}/questions/{questionId:guid}/explain-feedback", ExplainQuestionFeedback);
+        group.MapPost("/{reviewId:guid}/summary/explain-feedback", ExplainSummaryFeedback);
         group.MapPost("/{reviewId:guid}/continue-anyway", ContinueAnyway);
         return endpoints;
     }
@@ -62,6 +66,23 @@ public static class ChapterReviewEndpoints
         catch (ArgumentException ex) { return Results.BadRequest(new { code = "review_answer_required", error = ex.Message }); }
         catch (AiProviderException ex) { return AiFailure(ex); }
     }
+
+    private static async Task<IResult> SubmitBatch(Guid bookId, Guid chapterId, Guid reviewId, SubmitReviewBatchRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    {
+        try { return ToResult(await service.SubmitBatchAsync(user.UserId, bookId, reviewId, request, ct)); }
+        catch (ArgumentException ex) { return Results.BadRequest(new { code = "review_answer_required", error = ex.Message }); }
+        catch (InvalidDataException ex) { return Results.Json(new { code = "review_invalid_output", error = ex.Message }, statusCode: 503); }
+        catch (AiProviderException ex) { return AiFailure(ex); }
+    }
+
+    private static async Task<IResult> RetryBatchSave(Guid bookId, Guid chapterId, Guid reviewId, RetryReviewBatchSaveRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    { try { return ToResult(await service.RetryBatchSaveAsync(user.UserId, bookId, reviewId, request.RecoveryToken, ct)); } catch (ArgumentException ex) { return Results.BadRequest(new { code = "invalid_recovery_token", error = ex.Message }); } }
+
+    private static async Task<IResult> ExplainQuestionFeedback(Guid bookId, Guid chapterId, Guid reviewId, Guid questionId, ExplainReviewFeedbackRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    { try { return ToResult(await service.ExplainQuestionFeedbackAsync(user.UserId, bookId, reviewId, questionId, request.RequestId, ct)); } catch (InvalidDataException ex) { return Results.Json(new { code = "review_explanation_invalid", error = ex.Message }, statusCode: 503); } catch (AiProviderException ex) { return AiFailure(ex); } }
+
+    private static async Task<IResult> ExplainSummaryFeedback(Guid bookId, Guid chapterId, Guid reviewId, ExplainReviewFeedbackRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    { try { return ToResult(await service.ExplainSummaryFeedbackAsync(user.UserId, bookId, reviewId, request.RequestId, ct)); } catch (InvalidDataException ex) { return Results.Json(new { code = "review_explanation_invalid", error = ex.Message }, statusCode: 503); } catch (AiProviderException ex) { return AiFailure(ex); } }
 
     private static async Task<IResult> ContinueAnyway(Guid bookId, Guid chapterId, Guid reviewId, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
         => ToResult(await service.ContinueAnywayAsync(user.UserId, bookId, reviewId, ct));

@@ -48,4 +48,26 @@ public sealed class DatabaseHardeningMigrationTests
         Assert.DoesNotContain("storage.", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("realtime.", sql, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void Review_recovery_migration_is_additive_and_does_not_weaken_hardening()
+    {
+        var options = new DbContextOptionsBuilder<MarginDbContext>()
+            .UseNpgsql("Host=localhost;Database=margin_sql_generation;Username=postgres;Password=not-used").Options;
+        using var db = new MarginDbContext(options);
+        var sql = db.GetService<IMigrator>().GenerateScript("20261124120000_HardenPublicDataAccess",
+            "20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations", MigrationsSqlGenerationOptions.NoTransactions);
+        Assert.Contains("ALTER TABLE \"ChapterReviews\" ADD \"BatchAssessmentRecoveryToken\" text", sql, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE \"ChapterReviewAnswers\" ADD \"FeedbackExplanation\" character varying(3000)", sql, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE \"ChapterReviewSummaryAttempts\" ADD \"FeedbackExplanation\" character varying(3000)", sql, StringComparison.Ordinal);
+        Assert.Equal(16, Regex.Matches(sql, "ALTER TABLE \\\"(?:ChapterReviews|ChapterReviewAnswers|ChapterReviewSummaryAttempts)\\\" ADD ", RegexOptions.CultureInvariant).Count);
+        Assert.DoesNotContain(" NOT NULL", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("CREATE TABLE", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DROP TABLE", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("GRANT ", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DISABLE ROW LEVEL SECURITY", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("CREATE POLICY", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("auth.", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("storage.", sql, StringComparison.OrdinalIgnoreCase);
+    }
 }

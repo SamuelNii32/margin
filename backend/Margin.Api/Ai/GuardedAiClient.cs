@@ -90,7 +90,11 @@ public sealed class GuardedAiClient(
     internal static TimeSpan ResolveTimeout(AiOptions options, string operation) =>
         TimeSpan.FromSeconds(string.Equals(operation, "chapter_review_generation", StringComparison.Ordinal)
             ? Math.Clamp(options.ChapterReviewGenerationTimeoutSeconds, 30, 300)
-            : Math.Clamp(options.TimeoutSeconds, 5, 90));
+            : string.Equals(operation, "chapter_review_assessment_batch", StringComparison.Ordinal)
+                ? Math.Clamp(options.ChapterReviewAssessmentBatchTimeoutSeconds, 30, 300)
+                : string.Equals(operation, "chapter_review_feedback_explanation", StringComparison.Ordinal)
+                    ? Math.Clamp(options.ChapterReviewFeedbackExplanationTimeoutSeconds, 15, 120)
+                : Math.Clamp(options.TimeoutSeconds, 5, 90));
 }
 
 public sealed class AiCallCounter

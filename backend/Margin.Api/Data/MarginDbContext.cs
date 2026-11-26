@@ -137,6 +137,9 @@ public sealed class MarginDbContext(DbContextOptions<MarginDbContext> options) :
             entity.Property(x => x.SummaryDraft).HasMaxLength(6000);
             entity.Property(x => x.SummaryAssessmentInputHash).HasMaxLength(64);
             entity.Property(x => x.LastSummaryAssessedInputHash).HasMaxLength(64);
+            entity.Property(x => x.BatchAssessmentInputHash).HasMaxLength(64);
+            entity.Property(x => x.BatchAssessmentFailureCode).HasMaxLength(64);
+            entity.Property(x => x.BatchAssessmentFailureMessage).HasMaxLength(500);
             entity.Property(x => x.SectionTitle).HasMaxLength(300);
             entity.HasIndex(x => new { x.OwnerId, x.BookId, x.ContentFingerprint }).IsUnique();
             entity.HasOne(x => x.Book).WithMany().HasForeignKey(x => x.BookId).OnDelete(DeleteBehavior.Cascade);
@@ -159,6 +162,9 @@ public sealed class MarginDbContext(DbContextOptions<MarginDbContext> options) :
             entity.Property(x => x.UnderstandingFeedback).HasMaxLength(1500);
             entity.Property(x => x.GrammarFeedback).HasMaxLength(1500);
             entity.Property(x => x.SourceParagraphIdsJson).HasMaxLength(3000);
+            entity.Property(x => x.ExplanationInputHash).HasMaxLength(64);
+            entity.Property(x => x.FeedbackExplanation).HasMaxLength(3000);
+            entity.Property(x => x.FeedbackExplanationVersionHash).HasMaxLength(64);
             entity.HasIndex(x => new { x.QuestionId, x.Revision }).IsUnique();
             entity.HasOne(x => x.Question).WithMany(x => x.Answers).HasForeignKey(x => x.QuestionId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -169,6 +175,9 @@ public sealed class MarginDbContext(DbContextOptions<MarginDbContext> options) :
             entity.Property(x => x.UnderstandingFeedback).HasMaxLength(1500);
             entity.Property(x => x.GrammarFeedback).HasMaxLength(1500);
             entity.Property(x => x.SourceParagraphIdsJson).HasMaxLength(3000);
+            entity.Property(x => x.ExplanationInputHash).HasMaxLength(64);
+            entity.Property(x => x.FeedbackExplanation).HasMaxLength(3000);
+            entity.Property(x => x.FeedbackExplanationVersionHash).HasMaxLength(64);
             entity.HasIndex(x => new { x.ReviewId, x.Revision }).IsUnique();
             entity.HasOne(x => x.Review).WithMany(x => x.SummaryAttempts).HasForeignKey(x => x.ReviewId).OnDelete(DeleteBehavior.Cascade);
         });

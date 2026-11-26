@@ -200,15 +200,86 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Section_selection_never_fills_a_short_pool_from_another_section()
+    {
+        await SeedBookAndNotesAsync();
+        await using var db = NewDb();
+        var firstParagraph = await db.Paragraphs.SingleAsync(x => x.BookId == bookId, TestContext.Current.CancellationToken);
+        var outside = new Paragraph { Id = Guid.NewGuid(), BookId = bookId, ReadingOrder = 10, PageNumber = 5,
+            PageParagraphIndex = 0, Text = "An outside expression." };
+        var section = new Chapter { Id = Guid.NewGuid(), BookId = bookId, Order = 0, Title = "Section one",
+            StartParagraphId = firstParagraph.Id, StartReadingOrder = 0, EndReadingOrder = 0 };
+        db.AddRange(outside, section, Note(outside.Id, "outside", "outside the selected section",
+            "This must not leak into section practice.", VocabularyGenerationStatus.Ready));
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var session = await Service(db, out _).StartAsync(owner, bookId,
+            new(section.Id, 3, Guid.NewGuid(), "written"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, session!.Items.Count);
+        Assert.DoesNotContain(session.Items, item => item.SelectedText == "outside");
+    }
+
+    [Fact]
+    public async Task Consecutive_new_sessions_rotate_targets_but_same_request_resumes_exact_order()
+    {
+        await SeedBookAndNotesAsync();
+        await using var db = NewDb();
+        var paragraph = await db.Paragraphs.SingleAsync(x => x.BookId == bookId, TestContext.Current.CancellationToken);
+        for (var index = 0; index < 5; index++)
+            db.VocabularyNotes.Add(Note(paragraph.Id, $"rotation{index}", $"rotation meaning {index}",
+                $"A rotation{index} example.", VocabularyGenerationStatus.Ready, 30 + index));
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var service = Service(db, out _);
+        var firstId = Guid.NewGuid();
+        var first = await service.StartAsync(owner, bookId, new(null, 3, firstId, "written"), TestContext.Current.CancellationToken);
+        var resumed = await service.StartAsync(owner, bookId, new(null, 3, firstId, "written"), TestContext.Current.CancellationToken);
+        var second = await service.StartAsync(owner, bookId, new(null, 3, Guid.NewGuid(), "written"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(first!.Items.Select(x => x.Id), resumed!.Items.Select(x => x.Id));
+        Assert.Equal(first.Items.Select(x => x.SelectedText), resumed.Items.Select(x => x.SelectedText));
+        Assert.False(first.Items.Select(x => x.SelectedText).ToHashSet().SetEquals(second!.Items.Select(x => x.SelectedText)));
+    }
+
+    [Fact]
+    public async Task Most_recent_quiz_or_written_outcome_controls_need_instead_of_lifetime_misses()
+    {
+        await SeedBookAndNotesAsync();
+        await using var db = NewDb();
+        var service = Service(db, out _);
+        var first = await service.StartAsync(owner, bookId, new(null, 10, Guid.NewGuid()), TestContext.Current.CancellationToken);
+        var firstTargets = await db.VocabularyPracticeItems.Where(x => x.SessionId == first!.Id)
+            .ToDictionaryAsync(x => x.SelectedText, TestContext.Current.CancellationToken);
+        var bank = first.Items.Single(x => x.Id == firstTargets["bank"].Id);
+        await service.SubmitAsync(owner, bookId, first.Id, bank.Id,
+            new("wrong", false, Guid.NewGuid()), TestContext.Current.CancellationToken);
+        var second = await service.StartAsync(owner, bookId, new(null, 10, Guid.NewGuid()), TestContext.Current.CancellationToken);
+        var secondTargets = await db.VocabularyPracticeItems.Where(x => x.SessionId == second!.Id)
+            .ToDictionaryAsync(x => x.SelectedText, TestContext.Current.CancellationToken);
+        var secondBank = second.Items.Single(x => x.Id == secondTargets["bank"].Id);
+        var calm = second.Items.Single(x => x.Id == secondTargets["calm"].Id);
+        await service.SubmitAsync(owner, bookId, second.Id, secondBank.Id,
+            new("bank", false, Guid.NewGuid()), TestContext.Current.CancellationToken);
+        await service.SubmitAsync(owner, bookId, second.Id, calm.Id,
+            new("wrong", false, Guid.NewGuid()), TestContext.Current.CancellationToken);
+
+        var next = await service.StartAsync(owner, bookId, new(null, 3, Guid.NewGuid(), "written"), TestContext.Current.CancellationToken);
+
+        Assert.Equal("calm", next!.Items[0].SelectedText);
+    }
+
+    [Fact]
     public async Task Written_selection_is_persisted_prioritizes_misses_and_survives_note_removal()
     {
         await SeedBookAndNotesAsync();
         await using var db = NewDb();
         var service = Service(db, out _);
         var session = await service.StartAsync(owner, bookId, new(null, 10, Guid.NewGuid()), TestContext.Current.CancellationToken);
+        var targets = await db.VocabularyPracticeItems.Where(x => x.SessionId == session!.Id)
+            .ToDictionaryAsync(x => x.Id, x => x.SelectedText, TestContext.Current.CancellationToken);
         foreach (var item in session!.Items)
             session = await service.SubmitAsync(owner, bookId, session.Id, item.Id,
-                new(item.Order == 1 ? "wrong" : "bank", false, Guid.NewGuid()), TestContext.Current.CancellationToken);
+                new(item.Order == 1 ? "wrong" : targets[item.Id], false, Guid.NewGuid()), TestContext.Current.CancellationToken);
 
         var written = await service.StartWrittenAsync(owner, bookId, session!.Id, new(Guid.NewGuid()), TestContext.Current.CancellationToken);
         var repeated = await service.StartWrittenAsync(owner, bookId, session.Id, new(Guid.NewGuid()), TestContext.Current.CancellationToken);
@@ -340,7 +411,7 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
         var item = written.Items.Single(x => x.WrittenOrder == 0);
         var submission = Guid.NewGuid();
         var first = await service.SubmitWrittenAsync(owner, bookId, written.Id, item.Id,
-            new("It is the land next to a river.", "i sat on the bank.", submission), TestContext.Current.CancellationToken);
+            new("A sufficiently detailed contextual definition.", $"i used {item.SelectedText} in context.", submission), TestContext.Current.CancellationToken);
         var duplicate = await service.SubmitWrittenAsync(owner, bookId, written.Id, item.Id,
             new("different", "different", submission), TestContext.Current.CancellationToken);
         var attempt = duplicate!.Items.Single(x => x.Id == item.Id).WrittenAttempts.Single();
@@ -348,7 +419,7 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
         Assert.NotNull(attempt.SuggestedCorrection); Assert.Equal(1, ai.Calls);
 
         var revised = await service.SubmitWrittenAsync(owner, bookId, written.Id, item.Id,
-            new("It is the land next to a river.", "We rested on the bank.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+            new("A sufficiently detailed contextual definition.", $"We used {item.SelectedText} in context.", Guid.NewGuid()), TestContext.Current.CancellationToken);
         Assert.Equal(2, revised!.Items.Single(x => x.Id == item.Id).WrittenAttempts.Count);
         Assert.Equal(2, ai.Calls);
     }
@@ -409,7 +480,7 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
         var item = written.Items.Single(x => x.WrittenOrder == 0);
 
         var couldNotSave = await service.SubmitWrittenAsync(owner, bookId, written.Id, item.Id,
-            new("It is the land next to a river.", "We rested on the bank.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+            new("A sufficiently detailed contextual definition.", $"We used the {item.SelectedText} in context.", Guid.NewGuid()), TestContext.Current.CancellationToken);
         var recovery = couldNotSave!.Items.Single(x => x.Id == item.Id).WrittenAttempts.Single();
         Assert.Equal("couldntSave", recovery.Status); Assert.NotNull(recovery.RecoveryToken);
         Assert.True(recovery.MeaningUnderstood); Assert.True(recovery.UsageCorrect); Assert.Equal(1, ai.Calls);

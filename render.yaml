@@ -38,6 +38,14 @@ services:
         value: '4000'
       - key: Ai__ChapterReviewGenerationTimeoutSeconds
         value: '120'
+      - key: Ai__ChapterReviewAssessmentBatchMaxOutputTokens
+        value: '4000'
+      - key: Ai__ChapterReviewAssessmentBatchTimeoutSeconds
+        value: '120'
+      - key: Ai__ChapterReviewFeedbackExplanationMaxOutputTokens
+        value: '900'
+      - key: Ai__ChapterReviewFeedbackExplanationTimeoutSeconds
+        value: '60'
       - key: AllowedHosts
         value: margin-api-mmvc.onrender.com
       - key: Cors__Origins__0

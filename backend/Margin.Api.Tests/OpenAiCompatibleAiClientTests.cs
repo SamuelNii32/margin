@@ -11,6 +11,22 @@ namespace Margin.Api.Tests;
 
 public sealed class OpenAiCompatibleAiClientTests
 {
+    [Theory]
+    [InlineData("chapter_review_assessment_batch", 4000, "chapter_review_assessment_batch")]
+    [InlineData("chapter_review_feedback_explanation", 900, "chapter_review_feedback_explanation")]
+    public async Task Chapter_review_batch_and_explanation_use_scoped_budgets_and_strict_schemas(string operation, int tokens, string schemaName)
+    {
+        string? requestJson = null;
+        var handler = new RecordingHandler(async request => { requestJson = await request.Content!.ReadAsStringAsync(); return Success("{}"); });
+        var client = new OpenAiCompatibleAiClient(new HttpClient(handler), Options.Create(new AiOptions
+        { ChatCompletionsEndpoint = "https://example.invalid/chat", ApiKey = "test", Model = "test" }), NullLogger<OpenAiCompatibleAiClient>.Instance);
+        await client.CompleteStructuredAsync(operation, new { responses = Array.Empty<object>() }, CancellationToken.None);
+        using var payload = JsonDocument.Parse(requestJson!);
+        Assert.Equal(tokens, payload.RootElement.GetProperty("max_completion_tokens").GetInt32());
+        Assert.Equal(schemaName, payload.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("name").GetString());
+        Assert.True(payload.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("strict").GetBoolean());
+    }
+
     [Fact]
     public async Task SendsStrictSchemaLimitsAndConfiguredReasoningEffort()
     {

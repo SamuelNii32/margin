@@ -128,6 +128,12 @@ public sealed class ChapterReview
     public string? SummaryAssessmentInputHash { get; set; }
     public DateTimeOffset? SummaryAssessmentLeaseExpiresAt { get; set; }
     public string? LastSummaryAssessedInputHash { get; set; }
+    public Guid? BatchAssessmentAttemptId { get; set; }
+    public string? BatchAssessmentInputHash { get; set; }
+    public DateTimeOffset? BatchAssessmentLeaseExpiresAt { get; set; }
+    public string? BatchAssessmentRecoveryToken { get; set; }
+    public string? BatchAssessmentFailureCode { get; set; }
+    public string? BatchAssessmentFailureMessage { get; set; }
     public List<ChapterReviewQuestion> Questions { get; set; } = [];
     public List<ChapterReviewSummaryAttempt> SummaryAttempts { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
@@ -162,6 +168,11 @@ public sealed class ChapterReviewAnswer
     public required string UnderstandingFeedback { get; set; }
     public required string GrammarFeedback { get; set; }
     public required string SourceParagraphIdsJson { get; set; }
+    public Guid? ExplanationAttemptId { get; set; }
+    public string? ExplanationInputHash { get; set; }
+    public DateTimeOffset? ExplanationLeaseExpiresAt { get; set; }
+    public string? FeedbackExplanation { get; set; }
+    public string? FeedbackExplanationVersionHash { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }
 
@@ -176,6 +187,11 @@ public sealed class ChapterReviewSummaryAttempt
     public required string UnderstandingFeedback { get; set; }
     public required string GrammarFeedback { get; set; }
     public required string SourceParagraphIdsJson { get; set; }
+    public Guid? ExplanationAttemptId { get; set; }
+    public string? ExplanationInputHash { get; set; }
+    public DateTimeOffset? ExplanationLeaseExpiresAt { get; set; }
+    public string? FeedbackExplanation { get; set; }
+    public string? FeedbackExplanationVersionHash { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }
 

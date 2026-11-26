@@ -96,6 +96,28 @@ public sealed class AiCostControlTests
         Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), GuardedAiClient.ResolveTimeout(options, operation));
     }
 
+    [Theory]
+    [InlineData(10, 30)]
+    [InlineData(120, 120)]
+    [InlineData(600, 300)]
+    public void Chapter_review_batch_has_its_own_bounded_timeout(int configured, int expected)
+    {
+        var options = new AiOptions { TimeoutSeconds = 5, ChapterReviewAssessmentBatchTimeoutSeconds = configured };
+        Assert.Equal(TimeSpan.FromSeconds(expected), GuardedAiClient.ResolveTimeout(options, "chapter_review_assessment_batch"));
+        Assert.Equal(TimeSpan.FromSeconds(5), GuardedAiClient.ResolveTimeout(options, "chapter_review_assessment"));
+    }
+
+    [Theory]
+    [InlineData(5, 15)]
+    [InlineData(60, 60)]
+    [InlineData(300, 120)]
+    public void Feedback_explanation_has_its_own_bounded_timeout(int configured, int expected)
+    {
+        var options = new AiOptions { TimeoutSeconds = 5, ChapterReviewFeedbackExplanationTimeoutSeconds = configured };
+        Assert.Equal(TimeSpan.FromSeconds(expected), GuardedAiClient.ResolveTimeout(options, "chapter_review_feedback_explanation"));
+        Assert.Equal(TimeSpan.FromSeconds(5), GuardedAiClient.ResolveTimeout(options, "chapter_review_assessment"));
+    }
+
     [Fact]
     public async Task Caller_cancellation_during_chapter_generation_makes_one_call_and_is_not_retried()
     {

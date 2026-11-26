@@ -54,6 +54,36 @@ public sealed class DeterministicTestAiClient : IAiClient
                 : "Grammar is considered separately; minor errors do not block understanding.";
             return JsonSerializer.Serialize(new { understandingStatus = status, understandingFeedback = understanding, grammarFeedback = grammar, sourceParagraphIds = sourceIds });
         }
+        if (string.Equals(operation, "chapter_review_assessment_batch", StringComparison.Ordinal))
+        {
+            var responses = ReadElement(json, "responses", "Responses").EnumerateArray().ToArray();
+            if (responses.Any(x => Read(x, "answer", "Answer").Contains("fixture:malformed", StringComparison.OrdinalIgnoreCase))) return "not json";
+            var results = responses.Select(response =>
+            {
+                var answer = Read(response, "answer", "Answer");
+                var prompt = Read(response, "prompt", "Prompt");
+                var partial = answer.Contains("partial answer", StringComparison.OrdinalIgnoreCase);
+                var needsRevision = answer.Contains("needs revision", StringComparison.OrdinalIgnoreCase)
+                    || answer.Contains("contradictory", StringComparison.OrdinalIgnoreCase)
+                    || answer.Contains("unrelated", StringComparison.OrdinalIgnoreCase)
+                    || answer.Contains("I don't know", StringComparison.OrdinalIgnoreCase)
+                    || answer.Contains("gibberish", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(answer.Trim(), prompt.Trim(), StringComparison.OrdinalIgnoreCase) || answer.Length < 12;
+                return new { itemId = Read(response, "itemId", "ItemId"),
+                    understandingStatus = needsRevision ? "needs_revision" : partial ? "partially_understood" : "understood",
+                    understandingFeedback = needsRevision ? "This response needs help with the section’s key idea." : partial ? "You have part of the idea; add the missing connection." : "You identified the key idea in your own words.",
+                    grammarFeedback = answer.Contains("grammar mistakes", StringComparison.OrdinalIgnoreCase) ? "The idea is understandable, but the grammar needs revision." : "Grammar is assessed separately from understanding.",
+                    sourceParagraphIds = ReadElement(response, "sourceParagraphIds", "SourceParagraphIds").EnumerateArray().Select(x => x.GetGuid()).ToArray() };
+            }).ToArray();
+            return JsonSerializer.Serialize(new { results });
+        }
+        if (string.Equals(operation, "chapter_review_feedback_explanation", StringComparison.Ordinal))
+        {
+            var answer = Read(json, "answer", "Answer");
+            if (answer.Contains("fixture:provider-error", StringComparison.OrdinalIgnoreCase)) throw new AiProviderException("provider_error", "The isolated provider rejected this explanation.");
+            if (answer.Contains("fixture:malformed", StringComparison.OrdinalIgnoreCase)) return "not json";
+            return JsonSerializer.Serialize(new { explanation = "You identified part of the idea. Revisit the missing connection, then use a brief example from the section to explain it in your own words." });
+        }
         if (string.Equals(operation, "vocabulary_quiz_generation", StringComparison.Ordinal))
         {
             var targets = json.TryGetProperty("targets", out var camelTargets) ? camelTargets : json.GetProperty("Targets");

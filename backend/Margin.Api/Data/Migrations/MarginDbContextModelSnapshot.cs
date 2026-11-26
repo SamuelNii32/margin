@@ -156,6 +156,27 @@ namespace Margin.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("BatchAssessmentAttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BatchAssessmentFailureCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("BatchAssessmentFailureMessage")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("BatchAssessmentInputHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("BatchAssessmentLeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("BatchAssessmentRecoveryToken")
+                        .HasColumnType("text");
+
                     b.Property<Guid>("BookId")
                         .HasColumnType("uuid");
 
@@ -267,6 +288,24 @@ namespace Margin.Api.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ExplanationAttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ExplanationInputHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("ExplanationLeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FeedbackExplanation")
+                        .HasMaxLength(3000)
+                        .HasColumnType("character varying(3000)");
+
+                    b.Property<string>("FeedbackExplanationVersionHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("GrammarFeedback")
                         .IsRequired()
                         .HasMaxLength(1500)
@@ -367,6 +406,24 @@ namespace Margin.Api.Data.Migrations
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ExplanationAttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ExplanationInputHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("ExplanationLeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FeedbackExplanation")
+                        .HasMaxLength(3000)
+                        .HasColumnType("character varying(3000)");
+
+                    b.Property<string>("FeedbackExplanationVersionHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<string>("GrammarFeedback")
                         .IsRequired()

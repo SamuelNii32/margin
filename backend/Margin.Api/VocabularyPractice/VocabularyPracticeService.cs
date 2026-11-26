@@ -132,21 +132,43 @@ public sealed class VocabularyPracticeService
                            where note.OwnerId == ownerId && note.BookId == bookId && note.Status == VocabularyGenerationStatus.Ready
                                && (start == null || paragraph.ReadingOrder >= start && paragraph.ReadingOrder <= end)
                            select note).ToListAsync(ct);
-        var priorMisses = await db.VocabularyPracticeItems.AsNoTracking()
-            .Where(x => x.Session.OwnerId == ownerId && x.Session.BookId == bookId && x.RecognitionCorrect == false)
-            .GroupBy(x => new { x.NormalizedSelection, x.ContextualMeaning }).Select(x => new { x.Key, Count = x.Count() }).ToListAsync(ct);
-        var misses = priorMisses.ToDictionary(x => x.Key.NormalizedSelection + "\n" + Normalize(x.Key.ContextualMeaning), x => x.Count);
-        var selected = notes.GroupBy(x => x.NormalizedSelection + "\n" + Normalize(x.ContextualMeaning ?? ""))
-            .Select(x => x.OrderBy(n => n.CreatedAt).First())
-            .OrderByDescending(x => misses.GetValueOrDefault(x.NormalizedSelection + "\n" + Normalize(x.ContextualMeaning ?? "")))
-            .ThenBy(x => x.CreatedAt).Take(count).ToList();
+        var practiceHistory = await db.VocabularyPracticeItems.AsNoTracking().Include(x => x.Session)
+            .Include(x => x.WrittenAttempts)
+            .Where(x => x.Session.OwnerId == ownerId && x.Session.BookId == bookId)
+            .ToListAsync(ct);
+        var history = practiceHistory.GroupBy(CandidateKey).ToDictionary(x => x.Key, SummarizePractice);
+        var candidates = notes.GroupBy(CandidateKey)
+            .Select(group =>
+            {
+                var note = group.OrderBy(item => item.CreatedAt).ThenBy(item => item.Id).First();
+                var key = CandidateKey(note);
+                return new PracticeCandidate(note, key, history.GetValueOrDefault(key) ?? PracticeSummary.Unpractised,
+                    SelectionTieBreak(requestId, key));
+            }).ToArray();
+        var selected = RotateCandidates(candidates, count);
+
+        var priorSessions = await db.VocabularyPracticeSessions.AsNoTracking().Include(x => x.Items)
+            .Where(x => x.OwnerId == ownerId && x.BookId == bookId && x.ScopeStartParagraphId == scopeStartId
+                && x.ScopeEndParagraphId == scopeEndId)
+            .ToListAsync(ct);
+        var previous = priorSessions.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).FirstOrDefault();
+        if (previous is not null && candidates.Length > selected.Count)
+        {
+            var previousKeys = previous.Items.Select(CandidateKey).ToHashSet(StringComparer.Ordinal);
+            var selectedKeys = selected.Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
+            if (previousKeys.SetEquals(selectedKeys))
+            {
+                var replacement = RankCandidates(candidates).First(x => !selectedKeys.Contains(x.Key));
+                selected[^1] = replacement;
+            }
+        }
         if (selected.Count == 0) throw new InvalidOperationException("No saved vocabulary is available in this scope. Look up a word while reading, then return to practise it.");
 
         var now = clock.GetUtcNow();
         var session = new VocabularyPracticeSession { Id = requestId, OwnerId = ownerId, BookId = bookId,
             ScopeStartParagraphId = scopeStartId, ScopeEndParagraphId = scopeEndId, ScopeTitle = scopeTitle,
             Mode = mode, RequestedCount = count, CreatedAt = now, UpdatedAt = now };
-        for (var i = 0; i < selected.Count; i++) session.Items.Add(CreateItem(selected[i], i, mode));
+        for (var i = 0; i < selected.Count; i++) session.Items.Add(CreateItem(selected[i].Note, i, mode));
         if (mode == VocabularyPracticeSessionMode.Written)
         {
             session.Status = VocabularyPracticeStatus.Written;
@@ -763,6 +785,66 @@ public sealed class VocabularyPracticeService
         || VocabularyTargetMatcher.ContainsTarget(answer, target) || VocabularyTargetMatcher.ContainsTarget(target, answer);
     private static string Normalize(string value) => string.Concat(VocabularyTargetMatcher.Words(value));
 
+    private static string CandidateKey(VocabularyNote note) => note.NormalizedSelection + "\n" + Normalize(note.ContextualMeaning ?? "");
+    private static string CandidateKey(VocabularyPracticeItem item) => item.NormalizedSelection + "\n" + Normalize(item.ContextualMeaning);
+
+    private static PracticeSummary SummarizePractice(IEnumerable<VocabularyPracticeItem> items)
+    {
+        var materialized = items.ToArray();
+        var latestQuiz = materialized.Where(x => x.RecognitionAnsweredAt is not null)
+            .OrderByDescending(x => x.RecognitionAnsweredAt).FirstOrDefault();
+        var latestWritten = materialized.SelectMany(x => x.WrittenAttempts)
+            .Where(x => x.Status == WrittenAssessmentStatus.Ready).OrderByDescending(x => x.UpdatedAt).FirstOrDefault();
+        var latestSkip = materialized.Where(x => x.WrittenSkippedAt is not null).Max(x => x.WrittenSkippedAt);
+        var outcomes = new List<(DateTimeOffset At, int Severity)>();
+        if (latestQuiz?.RecognitionAnsweredAt is { } quizAt)
+            outcomes.Add((quizAt, latestQuiz.RecognitionCorrect == true ? 0 : 2));
+        if (latestWritten is not null)
+        {
+            var writtenSeverity = latestWritten.MeaningUnderstood != true || latestWritten.UsageCorrect != true
+                ? 2 : latestWritten.GrammarCorrect == false ? 1 : 0;
+            outcomes.Add((latestWritten.UpdatedAt, writtenSeverity));
+        }
+        if (latestSkip is { } skipAt) outcomes.Add((skipAt, 1));
+        var latestOutcome = outcomes.OrderByDescending(x => x.At).FirstOrDefault();
+        var severity = outcomes.Count == 0 ? 0 : latestOutcome.Severity;
+        var lastPractised = outcomes.Count == 0 ? (DateTimeOffset?)null : latestOutcome.At;
+        return new PracticeSummary(severity, lastPractised is not null, lastPractised);
+    }
+
+    private static List<PracticeCandidate> RotateCandidates(IReadOnlyList<PracticeCandidate> candidates, int count)
+    {
+        var needs = candidates.Where(x => x.History.NeedSeverity > 0)
+            .OrderByDescending(x => x.History.NeedSeverity).ThenBy(x => x.History.LastPractisedAt).ThenBy(x => x.TieBreak).ToList();
+        var rotation = candidates.Where(x => x.History.NeedSeverity == 0)
+            .OrderBy(x => x.History.HasPractised).ThenBy(x => x.History.LastPractisedAt).ThenBy(x => x.TieBreak).ToList();
+        var selected = new List<PracticeCandidate>(Math.Min(count, candidates.Count));
+        var needIndex = 0;
+        var rotationIndex = 0;
+        while (selected.Count < count && selected.Count < candidates.Count)
+        {
+            for (var slot = 0; slot < 3 && selected.Count < count && selected.Count < candidates.Count; slot++)
+            {
+                var preferNeeds = slot < 2;
+                PracticeCandidate? candidate = null;
+                if (preferNeeds && needIndex < needs.Count) candidate = needs[needIndex++];
+                else if (rotationIndex < rotation.Count) candidate = rotation[rotationIndex++];
+                else if (needIndex < needs.Count) candidate = needs[needIndex++];
+                if (candidate is not null) selected.Add(candidate);
+            }
+        }
+        return selected;
+    }
+
+    private static IEnumerable<PracticeCandidate> RankCandidates(IEnumerable<PracticeCandidate> candidates) => candidates
+        .OrderByDescending(x => x.History.NeedSeverity)
+        .ThenBy(x => x.History.HasPractised)
+        .ThenBy(x => x.History.LastPractisedAt)
+        .ThenBy(x => x.TieBreak);
+
+    private static string SelectionTieBreak(Guid requestId, string key) => Convert.ToHexString(
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{requestId:N}\n{key}")));
+
     private static string BatchInputHash(IEnumerable<WrittenBatchResponseRequest> responses)
     {
         var canonical = string.Join("\n", responses.OrderBy(x => x.ItemId).Select(x =>
@@ -820,4 +902,9 @@ public sealed class VocabularyPracticeService
         IReadOnlyDictionary<Guid, Guid> AttemptIds, IReadOnlyDictionary<Guid, WrittenAssessmentAiOutput> Outputs, DateTimeOffset ExpiresAt);
     private sealed record QuizRecovery(Guid OwnerId, Guid BookId, Guid SessionId, Guid AttemptId,
         QuizGenerationAiOutput Output, DateTimeOffset ExpiresAt);
+    private sealed record PracticeSummary(int NeedSeverity, bool HasPractised, DateTimeOffset? LastPractisedAt)
+    {
+        public static readonly PracticeSummary Unpractised = new(0, false, null);
+    }
+    private sealed record PracticeCandidate(VocabularyNote Note, string Key, PracticeSummary History, string TieBreak);
 }
