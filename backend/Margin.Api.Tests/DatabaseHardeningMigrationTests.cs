@@ -70,4 +70,28 @@ public sealed class DatabaseHardeningMigrationTests
         Assert.DoesNotContain("auth.", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("storage.", sql, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void Writing_corrections_migration_adds_only_nullable_columns_and_preserves_hardening()
+    {
+        var options = new DbContextOptionsBuilder<MarginDbContext>()
+            .UseNpgsql("Host=localhost;Database=margin_sql_generation;Username=postgres;Password=not-used").Options;
+        using var db = new MarginDbContext(options);
+        var sql = db.GetService<IMigrator>().GenerateScript(
+            "20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations",
+            "20261127170129_AddChapterReviewWritingCorrections",
+            MigrationsSqlGenerationOptions.NoTransactions);
+
+        Assert.Contains("ALTER TABLE \"ChapterReviewSummaryAttempts\" ADD \"WritingCorrectionsJson\" character varying(4000)", sql, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE \"ChapterReviewAnswers\" ADD \"WritingCorrectionsJson\" character varying(4000)", sql, StringComparison.Ordinal);
+        Assert.Equal(2, Regex.Matches(sql, "ALTER TABLE ", RegexOptions.CultureInvariant).Count);
+        Assert.DoesNotContain(" NOT NULL", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("CREATE TABLE", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DROP TABLE", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("GRANT ", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DISABLE ROW LEVEL SECURITY", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("CREATE POLICY", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("auth.", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("storage.", sql, StringComparison.OrdinalIgnoreCase);
+    }
 }

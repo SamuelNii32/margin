@@ -134,7 +134,7 @@ Render does not own the database. Keep migrations explicit and separate from dep
 
 Completed 15 November 2026: a pre-migration hosted Supabase backup was created and verified, the final three migrations were applied, all fourteen EF migration IDs were verified in order through `20261109170000_AddWrittenPracticeBatchReview`, and the migration helper confirmed that Supabase-managed schemas were not targeted. The earlier `42601` failure was caused by a missing terminator in the raw SQL of `20261108035703_GateNeedsRevisitProgression`; the corrected migration was executed successfully against isolated PostgreSQL before the hosted retry. Preserve the verified backup through the deployment acceptance window.
 
-Inspected 17 November 2026: compiled EF discovery found **15** authoritative migrations, with **14 applied** and one pending: `20261117185003_AddChapterReviewFailureRecovery`. The reviewed pending SQL SHA-256 is `534428744c29446ccb5e304e05d67759d4daa27e6bbd8450eeab11a02ab33a59`; it adds only nullable `ChapterReviews.GenerationFailureCode` and `ChapterReviews.GenerationRecoveryToken`, then records the EF history row. This migration has not been applied. It must be applied and all 15 history IDs verified before deploying an API build containing chapter-review save recovery.
+Historical 17 November 2026 Inspect: compiled EF discovery found **15** authoritative migrations, with **14 applied** and `20261117185003_AddChapterReviewFailureRecovery` pending. That additive migration was subsequently applied and verified before the public-schema hardening work. The current confirmed hosted baseline is all **17** migrations through `20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations`; only migration 18 described below remains unapplied.
 
 1. Freeze the reviewed commit and run `deploy/Build-Release.ps1`. Retain its idempotent `margin-migrations.sql` and checksums.
 2. Before touching Supabase PostgreSQL, create an off-device custom-format backup:
@@ -156,7 +156,7 @@ Inspected 17 November 2026: compiled EF discovery found **15** authoritative mig
      -c 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId";'
    ```
 
-5. Confirm all fifteen migrations through `20261117185003_AddChapterReviewFailureRecovery` before manually deploying the API. The API must not be deployed while the hosted database remains at fourteen migrations.
+5. Confirm all eighteen migrations through `20261127170129_AddChapterReviewWritingCorrections` before manually deploying the new API. The new API must not be deployed while the hosted database remains at the confirmed seventeen-migration baseline.
 6. Deploy the API, verify health/auth/PDF behavior using one disposable test book, then manually deploy the frontend.
 
 No local data moves automatically. For a first hosted acceptance test, use an empty hosted Margin schema plus one disposable PDF. If existing local books are later required, preserve the local database and PDFs, transform a disposable clone to the production owner UUID and Storage keys, import rows transactionally, upload matching PDF bytes directly to those private keys, and compare every table count, ID, key, size, and hash. Do not upload through the API after importing a book row.
@@ -208,12 +208,12 @@ Hosted update confirmed 26 November 2026: `20261124120000_HardenPublicDataAccess
 
 ## Missing setup and exact next action
 
-Still missing: the remaining hosted acceptance matrix and application of the new review migration described below. Public-schema hardening is no longer a release blocker: all 16 migrations through `20261124120000_HardenPublicDataAccess` are applied and verified.
+Still missing: the remaining hosted acceptance matrix and application of the writing-corrections migration described below. Public-schema hardening and batch-review recovery are no longer release blockers: all 17 migrations through `20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations` are applied and verified.
 
-The next dashboard action, only when deployment is authorized, is: **Render Dashboard → New → Blueprint → connect the private GitHub repository → select `main` containing root `render.yaml` → review the US$7.25/month plan and enter the prompted values.** Do not click Apply during this source-control step.
+The next safe action is the read-only command `pwsh -File .tmp\prepare-supabase.ps1 -Mode Inspect`. Do not Apply its result or rebuild either Render service until the fresh manifest, backup, and sole pending migration have been reviewed and separately authorized.
 # Unreleased practice/review work (verified locally 2026-11-26)
 
-The implementation is complete locally, but its application migration remains unapplied to hosted Supabase. Do not deploy either service until a fresh secure Inspect, backup, migration Apply, and history verification complete. The API build requires migration `20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations`; deploying it against the older schema will fail when review data is queried.
+The implementation is complete locally. Its batch-recovery migration `20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations` is already hosted and verified as migration 17; only `20261127170129_AddChapterReviewWritingCorrections` remains unapplied. Do not deploy either service until a fresh secure Inspect, backup, migration Apply, and history verification complete. Deploying the new API before migration 18 will fail when structured writing feedback is queried.
 
 Vocabulary target selection rules for this unreleased work:
 
@@ -226,19 +226,19 @@ Vocabulary target selection rules for this unreleased work:
 
 Chapter-review release behavior:
 
-- Draft navigation makes no grading call. The initial submission grades the three questions and summary in one bounded provider request. Reopening saved work makes zero calls, and an intentional revision grades only the changed response.
+- Draft navigation makes no grading call. The initial submission grades the three questions and summary in one bounded provider request. Reopening saved work makes zero calls. A revision batch grades only its changed responses together; unchanged items are not reassessed.
 - Validated batch output is matched by stable item ID and committed atomically with the server-authoritative completion/unlock status. A database failure stores an account-bound, expiring Data Protection recovery payload. `Retry saving` persists that exact output and cannot regenerate it.
 - An ambiguous provider timeout retains its reservation and writing; refresh or an immediate retry cannot create a competing call. Any later retry is explicit and clearly identified as potentially making a new request.
 - `Explain this feedback` is explicit, source-grounded, bounded to 900 output tokens and 60 seconds, saved against the exact answer/feedback version, and reused on reopen. A revision cannot display the prior explanation. Explanation failure leaves the grade and feedback unchanged.
 
-The additive migration adds exactly 16 nullable columns to the already hardened `ChapterReviews`, `ChapterReviewAnswers`, and `ChapterReviewSummaryAttempts` tables. It creates no table, policy, grant, or RLS change and touches no Supabase-managed schema. Compiled EF discovery found 17 ordered migrations and no pending model change. Full idempotent SQL SHA-256: `34BB34F66468544B17E6E6F2D78909935E979649AC8CC425CF689B94B821EEB5`. All 17 migrations executed in a disposable local PostgreSQL schema; the 14-table security audit retained RLS, no policies/public privileges, future-table denial, and direct backend-owner CRUD access.
+The batch-recovery migration adds exactly 16 nullable columns to the already hardened `ChapterReviews`, `ChapterReviewAnswers`, and `ChapterReviewSummaryAttempts` tables. The writing-corrections migration adds only nullable `WritingCorrectionsJson` columns (`varchar(4000)`) to `ChapterReviewAnswers` and `ChapterReviewSummaryAttempts`. Neither creates a table, policy, grant, RLS change, or Supabase-managed schema reference. Compiled EF discovery found 18 ordered migrations and no pending model change. Full idempotent 18-migration SQL SHA-256: `290C3620AFCBCCE10C26DE1D41F25B379A7066D84C3D6AE4803D1ED7C09E487D`. All 18 migrations executed in a disposable local PostgreSQL schema; the 14-table security audit retained RLS, no policies/public privileges, future-table denial, and direct backend-owner CRUD access.
 
-Before deployment, rerun the authoritative hosted audit because the last hosted Inspect predated migration 17:
+Before deployment, rerun the authoritative hosted audit to confirm the reported 17-migration baseline and migration 18 as the sole pending change:
 
 ```powershell
 pwsh -File .tmp\prepare-supabase.ps1 -Mode Inspect
 ```
 
-Expected only after that read-only report confirms it: hosted history contains the 16 verified migrations through `20261124120000_HardenPublicDataAccess`, with only `20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations` pending. Review the new manifest/hash and backup before a separately authorized Apply. After Apply, verify all 17 IDs in order, rebuild/redeploy `margin-api`, then rebuild/redeploy `margin-web`. The Blueprint already carries the new operation-specific AI settings; no secret value changes are required.
+Expected only after that read-only report confirms it: hosted history contains the 17 verified migrations through `20261125150342_AddChapterReviewBatchRecoveryAndFeedbackExplanations`, with only `20261127170129_AddChapterReviewWritingCorrections` pending. Review the fresh manifest/hash and backup before a separately authorized Apply. After Apply, verify all 18 IDs in order, rebuild/redeploy `margin-api`, then rebuild/redeploy `margin-web`. The Blueprint already carries the operation-specific AI settings; no secret value changes are required.
 
-Local verification for this release: backend **241/241** tests passed; frontend **99/99** tests passed; the production frontend build passed with **171 modules**; compiled migration/model checks and isolated PostgreSQL execution passed. Deterministic browser fixtures were previously visually inspected at a phone breakpoint and maximized desktop width for answer overview, saved feedback explanation, long wrapping, reachable actions, and Back/Forward restoration. The latest attempt to rerun the browser journey was blocked because the browser-access host and isolated Playwright were unavailable. This does not claim an authenticated hosted journey, physical iPhone Safari, or real-provider grading quality.
+Local verification for this release: backend **248/248** tests passed; frontend **101/101** tests passed; the Release solution build passed with zero warnings/errors; the production frontend build passed with **172 modules**; compiled migration/model checks and isolated PostgreSQL execution passed. The updated paginated result fixture was rendered and visually inspected in headless Edge at 1365px desktop, 768px tablet, and the reliable 518px phone breakpoint. Exact 390px interactive testing was blocked by Windows Edge's minimum viewport and the interactive browser helper's newer-Node requirement. This does not claim an authenticated hosted journey, physical iPhone Safari, full keyboard traversal, or real-provider grading quality.

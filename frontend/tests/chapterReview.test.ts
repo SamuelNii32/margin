@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ChapterReviewSubmissionIds } from '../src/chapterReviewSubmission.ts'
+import { chapterReviewDraftKey, loadChapterReviewDrafts, saveChapterReviewDrafts } from '../src/chapterReviewDrafts.ts'
 
 const component = readFileSync(new URL('../src/components/ChapterReview.tsx', import.meta.url), 'utf8')
 const completed = readFileSync(new URL('../src/components/CompletedChapterReview.tsx', import.meta.url), 'utf8')
@@ -12,7 +13,6 @@ const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8
 
 test('chapter review drafts three questions and summary before one explicit batch submission', () => {
   assert.match(component, /Question \$\{index \+ 1\} of \$\{summaryIndex\}/)
-  assert.match(component, /Summary/)
   assert.match(component, /Answer overview/)
   assert.match(component, /Submit for review/)
   assert.match(component, /submitChapterReviewBatch/)
@@ -31,7 +31,7 @@ test('generation and batch results stay strictly grounded and matched', () => {
   assert.match(service, /output\.Questions\.Count != 3/)
   assert.match(service, /Use every supplied paragraph as source coverage/)
   assert.match(service, /Review feedback did not match every submitted response/)
-  assert.match(service, /Review feedback cited a source outside this section/)
+  assert.match(service, /writing corrections that do not match the submitted response/)
 })
 
 test('oversized review responses offer section splitting only for the specific error', () => {
@@ -47,43 +47,66 @@ test('generation and batch save recovery are distinct from provider retry', () =
   assert.match(component, /retryChapterReviewBatchSave/)
   assert.match(component, /Retry generation makes a new AI request only when you choose it/)
   assert.match(component, /review_batch_outcome_unknown/)
-  assert.match(component, /Retry review is explicit and may make a new AI request/)
 })
 
-test('completed results render all persisted answers, revision controls, and navigation', () => {
+test('completed results paginate questions and summary with direct keyboard-accessible controls', () => {
   assert.match(completed, /review\.questions\.map/)
-  assert.match(completed, /review\.summary\.submittedText/)
+  assert.match(completed, /summary\?\.submittedText/)
+  assert.match(completed, /review-result-tabs/)
+  assert.match(completed, /aria-current/)
+  assert.match(completed, />Previous</)
+  assert.match(completed, />Next</)
+  assert.match(completed, /onNavigate\(review\.questions\.length\)/)
   assert.match(completed, /Revise response/)
   assert.match(completed, /Back to contents/)
   assert.match(completed, /Continue reading/)
-  assert.doesNotMatch(completed, /submitReview|retryChapterReview|startChapterReview/)
-  assert.match(feedback, /You wrote/)
-  assert.match(feedback, /Margin’s feedback/)
+  assert.match(completed, /Continue anyway/)
+  assert.doesNotMatch(completed, /explainReview|submitChapterReviewBatch|startChapterReview/)
 })
 
-test('reopening completed or needs-revisit legacy work shows results and revisions without generation', () => {
+test('reopened completed and needs-revisit work uses saved results and batched changed revisions', () => {
   assert.match(component, /setResults\(value\.status === 'completed' \|\| value\.status === 'needsrevisit'\)/)
   assert.match(component, /\(results \|\| review\.status === 'completed'\) && allFeedback/)
-  assert.match(component, /onReviseQuestion=\{openRevision\}/)
-  assert.match(component, /setText\(nextIndex < review\.questions\.length \? review\.questions\[nextIndex\]\.submittedText/)
-  assert.match(component, /submitReviewQuestion/)
-  assert.match(component, /submitReviewSummary/)
+  assert.match(component, /onBeginRevision=\{beginRevision\}/)
+  assert.match(component, /changedRevisionEntries/)
+  assert.match(component, /baseRevision: draft\.baseRevision/)
+  assert.match(component, /revision-batch:/)
+  assert.match(component, /for \(const \[key\] of changedRevisionEntries\) await persistRevisionDraft/)
 })
 
-test('empty writing cannot advance and honest uncertainty is suggested', () => {
+test('empty writing cannot advance or submit as a revision', () => {
   assert.match(component, /Write what you understand, or enter “I don’t know”/)
-  assert.match(component, /disabled=\{busy \|\| !text\.trim\(\)/)
-  assert.match(component, /if \(!text\.trim\(\)\)/)
+  assert.match(component, /changedRevisionEntries\.some\(\(\[, draft\]\) => !draft\.text\.trim\(\)\)/)
+  assert.match(component, /disabled=\{busy \|\| !text\.trim\(\)\}/)
 })
 
-test('feedback explanations are explicit and preserve saved feedback on failure', () => {
+test('feedback explanations sit under understanding and preserve saved feedback on failure', () => {
   assert.match(feedback, /Explain this feedback/)
   assert.match(feedback, /feedback\.explanation/)
   assert.match(component, /explainReviewQuestionFeedback/)
   assert.match(component, /explainReviewSummaryFeedback/)
   assert.match(component, /Your saved feedback is unchanged/)
+  assert.ok(feedback.indexOf('feedback.explanation') < feedback.indexOf('review-writing-feedback'))
   assert.match(styles, /\.review-feedback-explanation/)
-  assert.match(styles, /\.review-overview/)
+})
+
+test('structured writing feedback separates spelling grammar and uncertain wording while retaining legacy prose', () => {
+  assert.match(feedback, /Spelling/)
+  assert.match(feedback, /item\.original/)
+  assert.match(feedback, /item\.correction/)
+  assert.match(feedback, /Unclear wording/)
+  assert.match(feedback, /Suggested interpretation:/)
+  assert.match(feedback, /feedback\.writing\.isStructured/)
+  assert.match(feedback, /Writing feedback/)
+})
+
+test('revision drafts survive reload and remain isolated by account book and review', () => {
+  const values = new Map<string, string>()
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) }, removeItem: (key: string) => { values.delete(key) } }
+  saveChapterReviewDrafts(storage, 'owner-a', 'book-1', 'review-1', { question: { text: 'saved revision', baseRevision: 2 } })
+  assert.equal(loadChapterReviewDrafts(storage, 'owner-a', 'book-1', 'review-1').question.text, 'saved revision')
+  assert.deepEqual(loadChapterReviewDrafts(storage, 'owner-b', 'book-1', 'review-1'), {})
+  assert.notEqual(chapterReviewDraftKey('owner-a', 'book-1', 'review-1'), chapterReviewDraftKey('owner-a', 'book-1', 'review-2'))
 })
 
 test('chapter-review submission IDs stay stable for duplicates and change for revisions', () => {
@@ -94,18 +117,18 @@ test('chapter-review submission IDs stay stable for duplicates and change for re
   assert.equal(ids.get('summary:1', 'same response', create), 'submission-3')
 })
 
-test('understanding outcomes are textual and separate from grammar', () => {
+test('understanding outcomes remain textual and independent from writing feedback', () => {
   assert.match(feedback, /Understood/)
   assert.match(feedback, /Partially understood/)
   assert.match(feedback, /Needs revision/)
-  assert.match(feedback, /Understanding · \{outcome\.label\}/)
-  assert.match(feedback, />Grammar/)
+  assert.match(feedback, /Understanding/)
+  assert.match(feedback, /feedback\.writing\.grammar/)
   assert.match(styles, /\.review-assessment\.needs-revision h4/)
 })
 
-test('completed review remains a readable phone column with reachable actions', () => {
+test('paginated review remains responsive with reachable phone actions', () => {
   assert.match(styles, /\.review-page, \.review-completed-page \{ width: min\(calc\(100% - 32px\), 860px\)/)
-  assert.match(styles, /\.review-completed-item \{[^}]*display: grid/)
+  assert.match(styles, /\.review-result-tabs \{[^}]*overflow-x: auto/)
+  assert.match(styles, /\.review-result-pagination \{[^}]*grid-template-columns/)
   assert.match(styles, /@media \(max-width: 600px\)[\s\S]*\.review-completed-actions \{[^}]*flex-direction: column-reverse/)
-  assert.match(styles, /\.review-completed-actions \.primary, \.review-completed-actions \.secondary-button \{ width: 100%/)
 })

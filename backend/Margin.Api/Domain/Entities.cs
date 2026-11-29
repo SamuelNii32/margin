@@ -167,6 +167,7 @@ public sealed class ChapterReviewAnswer
     public ChapterReviewAnswerStatus UnderstandingStatus { get; set; }
     public required string UnderstandingFeedback { get; set; }
     public required string GrammarFeedback { get; set; }
+    public string? WritingCorrectionsJson { get; set; }
     public required string SourceParagraphIdsJson { get; set; }
     public Guid? ExplanationAttemptId { get; set; }
     public string? ExplanationInputHash { get; set; }
@@ -186,6 +187,7 @@ public sealed class ChapterReviewSummaryAttempt
     public ChapterReviewAnswerStatus UnderstandingStatus { get; set; }
     public required string UnderstandingFeedback { get; set; }
     public required string GrammarFeedback { get; set; }
+    public string? WritingCorrectionsJson { get; set; }
     public required string SourceParagraphIdsJson { get; set; }
     public Guid? ExplanationAttemptId { get; set; }
     public string? ExplanationInputHash { get; set; }

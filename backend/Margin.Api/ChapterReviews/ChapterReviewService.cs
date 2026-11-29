@@ -18,13 +18,20 @@ public sealed record ReviewParagraph(string Id, int Page, string Text);
 public sealed record ChapterReviewGenerationOutput(IReadOnlyList<GeneratedReviewQuestion> Questions, string SummaryPrompt, string SummaryGuide);
 public sealed record GeneratedReviewQuestion(string Prompt, string AnswerGuide, IReadOnlyList<Guid> SourceParagraphIds);
 public sealed record ChapterReviewAssessmentInput(string Kind, string Prompt, string SourceText, string Answer, string AnswerGuide, IReadOnlyList<Guid> SourceParagraphIds);
-public sealed record ChapterReviewAssessmentOutput(string UnderstandingStatus, string UnderstandingFeedback, string GrammarFeedback, IReadOnlyList<Guid> SourceParagraphIds);
+public sealed record ReviewSpellingCorrection(string Original, string Correction);
+public sealed record ReviewWordingSuggestion(string Original, string Suggestion);
+public sealed record ReviewWritingCorrections(IReadOnlyList<ReviewSpellingCorrection> Spelling, IReadOnlyList<ReviewWordingSuggestion> UnclearWording);
+public sealed record ChapterReviewAssessmentOutput(string UnderstandingStatus, string UnderstandingFeedback, string GrammarFeedback,
+    IReadOnlyList<ReviewSpellingCorrection> SpellingCorrections, IReadOnlyList<ReviewWordingSuggestion> UnclearWordingSuggestions,
+    IReadOnlyList<Guid> SourceParagraphIds);
 public sealed record ChapterReviewBatchAssessmentInput(IReadOnlyList<ChapterReviewBatchAssessmentItem> Responses);
 public sealed record ChapterReviewBatchAssessmentItem(string ItemId, string Kind, string Prompt, string SourceText, string Answer, string AnswerGuide, IReadOnlyList<Guid> SourceParagraphIds);
 public sealed record ChapterReviewBatchAssessmentOutput(IReadOnlyList<ChapterReviewBatchAssessmentResult> Results);
-public sealed record ChapterReviewBatchAssessmentResult(string ItemId, string UnderstandingStatus, string UnderstandingFeedback, string GrammarFeedback, IReadOnlyList<Guid> SourceParagraphIds);
+public sealed record ChapterReviewBatchAssessmentResult(string ItemId, string UnderstandingStatus, string UnderstandingFeedback, string GrammarFeedback,
+    IReadOnlyList<ReviewSpellingCorrection> SpellingCorrections, IReadOnlyList<ReviewWordingSuggestion> UnclearWordingSuggestions,
+    IReadOnlyList<Guid> SourceParagraphIds);
 public sealed record ChapterReviewFeedbackExplanationInput(string Kind, string Prompt, string Answer, string UnderstandingStatus,
-    string UnderstandingFeedback, string GrammarFeedback, string SourceText);
+    string UnderstandingFeedback, string GrammarFeedback, ReviewWritingCorrections? WritingCorrections, string SourceText);
 public sealed record ChapterReviewFeedbackExplanationOutput(string Explanation);
 
 public sealed class ChapterReviewTooLargeException : Exception
@@ -204,6 +211,7 @@ public sealed class ChapterReviewService
             var answer = new ChapterReviewAnswer { Id = request.SubmissionId, QuestionId = question.Id, Revision = question.Answers.Count == 0 ? 0 : question.Answers.Max(x => x.Revision) + 1,
                 Response = request.Text, UnderstandingStatus = ToAnswerStatus(assessment.UnderstandingStatus),
                 UnderstandingFeedback = assessment.UnderstandingFeedback, GrammarFeedback = assessment.GrammarFeedback,
+                WritingCorrectionsJson = SerializeWritingCorrections(assessment),
                 SourceParagraphIdsJson = JsonSerializer.Serialize(assessment.SourceParagraphIds, JsonOptions), CreatedAt = clock.GetUtcNow() };
             db.ChapterReviewAnswers.Add(answer); question.DraftAnswer = null; question.LastAssessedInputHash = inputHash; question.AssessmentAttemptId = null; question.AssessmentInputHash = null; question.AssessmentLeaseExpiresAt = null; review.UpdatedAt = clock.GetUtcNow();
             await SaveChangesWithRetryAsync(ct); await UpdateStatusAsync(review, ct);
@@ -242,6 +250,7 @@ public sealed class ChapterReviewService
                 Revision = review.SummaryAttempts.Count == 0 ? 0 : review.SummaryAttempts.Max(x => x.Revision) + 1, Response = request.Text,
                 UnderstandingStatus = ToAnswerStatus(assessment.UnderstandingStatus),
                 UnderstandingFeedback = assessment.UnderstandingFeedback, GrammarFeedback = assessment.GrammarFeedback,
+                WritingCorrectionsJson = SerializeWritingCorrections(assessment),
                 SourceParagraphIdsJson = JsonSerializer.Serialize(assessment.SourceParagraphIds, JsonOptions), CreatedAt = clock.GetUtcNow() });
             review.SummaryDraft = null; review.LastSummaryAssessedInputHash = inputHash; review.SummaryAssessmentAttemptId = null; review.SummaryAssessmentInputHash = null; review.SummaryAssessmentLeaseExpiresAt = null; review.UpdatedAt = clock.GetUtcNow(); await SaveChangesWithRetryAsync(ct); await UpdateStatusAsync(review, ct);
             return await GetAsync(ownerId, bookId, reviewId, ct);
@@ -256,26 +265,61 @@ public sealed class ChapterReviewService
 
     public async Task<ChapterReviewDto?> SubmitBatchAsync(Guid ownerId, Guid bookId, Guid reviewId, SubmitReviewBatchRequest request, CancellationToken ct)
     {
-        if (request.Responses.Count != 4) throw new ArgumentException("Answer all three questions and the summary before submitting for review.");
+        if (request.Responses.Count > 4) throw new ArgumentException("A review submission can contain at most three questions and the summary.");
         if (request.Responses.Any(x => string.IsNullOrWhiteSpace(x.Text) || x.Text.Length > 6000))
             throw new ArgumentException("Write a response for every question and the summary, or enter “I don’t know” when you are unsure.");
-        if (request.Responses.Select(x => x.SubmissionId).Distinct().Count() != 4)
+        if (request.Responses.Select(x => x.SubmissionId).Distinct().Count() != request.Responses.Count)
             throw new ArgumentException("Each response needs its own stable submission ID.");
         var review = await Query().SingleOrDefaultAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId, ct);
         if (review is null || review.GenerationStatus != ChapterReviewGenerationStatus.Ready) return null;
         var questionResponses = request.Responses.Where(x => x.Kind == "question").ToArray();
         var summaryResponses = request.Responses.Where(x => x.Kind == "summary").ToArray();
-        if (request.Responses.Any(x => x.Kind is not ("question" or "summary")) || questionResponses.Length != 3
-            || questionResponses.Any(x => x.QuestionId is null) || summaryResponses.Length != 1 || summaryResponses[0].QuestionId is not null
-            || !questionResponses.Select(x => x.QuestionId!.Value).ToHashSet().SetEquals(review.Questions.Select(x => x.Id)))
+        if (request.Responses.Any(x => x.Kind is not ("question" or "summary"))
+            || questionResponses.Any(x => x.QuestionId is null) || questionResponses.Select(x => x.QuestionId).Distinct().Count() != questionResponses.Length
+            || summaryResponses.Length > 1 || summaryResponses.Any(x => x.QuestionId is not null)
+            || questionResponses.Any(x => !review.Questions.Any(q => q.Id == x.QuestionId)))
             throw new ArgumentException("The submitted questions do not match this review.");
-        var summaryResponse = summaryResponses[0];
-        var allSaved = questionResponses.All(response => review.Questions.Single(x => x.Id == response.QuestionId).Answers.Any(x => x.Id == response.SubmissionId || x.Response == response.Text.Trim()))
-            && review.SummaryAttempts.Any(x => x.Id == summaryResponse.SubmissionId || x.Response == summaryResponse.Text.Trim());
-        if (allSaved) return await GetAsync(ownerId, bookId, reviewId, ct);
+        var initiallyAssessed = review.Questions.All(x => x.Answers.Count > 0) && review.SummaryAttempts.Count > 0;
+        if (!initiallyAssessed && (questionResponses.Length != 3 || summaryResponses.Length != 1
+            || !questionResponses.Select(x => x.QuestionId!.Value).ToHashSet().SetEquals(review.Questions.Select(x => x.Id))))
+            throw new ArgumentException("Answer all three questions and the summary before submitting for review.");
+        if (request.Responses.Count == 0) return await GetAsync(ownerId, bookId, reviewId, ct);
+        var savedQuestionSubmissions = questionResponses.Select(response => new
+        {
+            Response = response,
+            Saved = review.Questions.Single(x => x.Id == response.QuestionId).Answers.SingleOrDefault(x => x.Id == response.SubmissionId)
+        }).ToArray();
+        var savedSummarySubmissions = summaryResponses.Select(response => new
+        {
+            Response = response,
+            Saved = review.SummaryAttempts.SingleOrDefault(x => x.Id == response.SubmissionId)
+        }).ToArray();
+        if (savedQuestionSubmissions.Any(x => x.Saved is not null && x.Saved.Response != x.Response.Text.Trim())
+            || savedSummarySubmissions.Any(x => x.Saved is not null && x.Saved.Response != x.Response.Text.Trim()))
+            throw new ArgumentException("A submission ID was already used for different review writing.");
+        var allSubmissionIdsSaved = savedQuestionSubmissions.All(x => x.Saved is not null)
+            && savedSummarySubmissions.All(x => x.Saved is not null);
+        if (allSubmissionIdsSaved) return await GetAsync(ownerId, bookId, reviewId, ct);
+        foreach (var response in questionResponses)
+        {
+            var latest = review.Questions.Single(x => x.Id == response.QuestionId).Answers.OrderBy(x => x.Revision).LastOrDefault();
+            var unchangedLegacy = response.BaseRevision is null && latest is not null && latest.Response == response.Text.Trim();
+            if (response.BaseRevision != latest?.Revision && !unchangedLegacy)
+                throw new ArgumentException("This answer changed after the revision draft was opened. Reload the saved review before submitting.");
+        }
+        var latestSummary = review.SummaryAttempts.OrderBy(x => x.Revision).LastOrDefault();
+        var unchangedLegacySummary = summaryResponses.Length == 1 && summaryResponses[0].BaseRevision is null && latestSummary is not null
+            && latestSummary.Response == summaryResponses[0].Text.Trim();
+        if (summaryResponses.Length == 1 && summaryResponses[0].BaseRevision != latestSummary?.Revision && !unchangedLegacySummary)
+            throw new ArgumentException("This summary changed after the revision draft was opened. Reload the saved review before submitting.");
+        static bool SameQuestion(ReviewBatchResponseRequest response, ChapterReviewAnswer? latest) => latest is not null && (latest.Id == response.SubmissionId || latest.Response == response.Text.Trim());
+        static bool SameSummary(ReviewBatchResponseRequest response, ChapterReviewSummaryAttempt? latest) => latest is not null && (latest.Id == response.SubmissionId || latest.Response == response.Text.Trim());
+        var changedResponses = questionResponses.Where(response => !SameQuestion(response, review.Questions.Single(x => x.Id == response.QuestionId).Answers.OrderBy(x => x.Revision).LastOrDefault()))
+            .Concat(summaryResponses.Where(response => !SameSummary(response, latestSummary))).ToArray();
+        if (changedResponses.Length == 0) return await GetAsync(ownerId, bookId, reviewId, ct);
 
-        var batchHash = InputHash(string.Join("\n", request.Responses.OrderBy(x => x.Kind).ThenBy(x => x.QuestionId)
-            .Select(x => $"{x.Kind}:{x.QuestionId}:{x.SubmissionId}:{x.Text.Trim()}")));
+        var batchHash = InputHash(string.Join("\n", changedResponses.OrderBy(x => x.Kind).ThenBy(x => x.QuestionId)
+            .Select(x => $"{x.Kind}:{x.QuestionId}:{x.SubmissionId}:{x.BaseRevision}:{x.Text.Trim()}")));
         var now = clock.GetUtcNow();
         if (review.BatchAssessmentFailureCode == "review_batch_save_failed")
             throw new ArgumentException("Feedback was already generated. Use Retry saving so Margin does not grade these responses again.");
@@ -287,15 +331,15 @@ public sealed class ChapterReviewService
         var paragraphs = await ParagraphsForReview(review, ct);
         var allowed = paragraphs.Select(x => x.Id).ToHashSet();
         var inputs = new List<ChapterReviewBatchAssessmentItem>();
-        foreach (var response in questionResponses)
+        foreach (var response in changedResponses.Where(x => x.Kind == "question"))
         {
             var question = review.Questions.Single(x => x.Id == response.QuestionId);
-            if (question.Answers.Any(x => x.Id == response.SubmissionId || x.Response == response.Text.Trim())) continue;
             var ids = ReadIds(question.SourceParagraphIdsJson);
             inputs.Add(new(response.SubmissionId.ToString("N"), "question", question.Prompt,
                 string.Join("\n", paragraphs.Where(x => ids.Contains(x.Id)).Select(x => x.Text)), response.Text.Trim(), question.AnswerGuide, ids.ToArray()));
         }
-        if (!review.SummaryAttempts.Any(x => x.Id == summaryResponse.SubmissionId || x.Response == summaryResponse.Text.Trim()))
+        var summaryResponse = changedResponses.SingleOrDefault(x => x.Kind == "summary");
+        if (summaryResponse is not null)
             inputs.Add(new(summaryResponse.SubmissionId.ToString("N"), "summary", review.SummaryPrompt,
                 string.Join("\n", paragraphs.Select(x => x.Text)), summaryResponse.Text.Trim(), review.SummaryGuide, allowed.ToArray()));
         try
@@ -303,7 +347,7 @@ public sealed class ChapterReviewService
             var raw = await ai.CompleteStructuredAsync("chapter_review_assessment_batch", new ChapterReviewBatchAssessmentInput(inputs), ct);
             var output = JsonSerializer.Deserialize<ChapterReviewBatchAssessmentOutput>(raw, JsonOptions) ?? throw new InvalidDataException("Review feedback returned no content.");
             ValidateBatchOutput(output, inputs, allowed);
-            return await PersistBatchAsync(ownerId, bookId, reviewId, request.RequestId, batchHash, request.Responses, output, ct);
+            return await PersistBatchAsync(ownerId, bookId, reviewId, request.RequestId, batchHash, changedResponses, output, ct);
         }
         catch (AiProviderException exception) when (exception.Ambiguous)
         {
@@ -345,11 +389,16 @@ public sealed class ChapterReviewService
     private static void ValidateBatchOutput(ChapterReviewBatchAssessmentOutput output, IReadOnlyList<ChapterReviewBatchAssessmentItem> inputs, HashSet<Guid> allowed)
     {
         var expected = inputs.Select(x => x.ItemId).ToHashSet(StringComparer.Ordinal);
-        if (output.Results.Count != inputs.Count || output.Results.Select(x => x.ItemId).Distinct(StringComparer.Ordinal).Count() != inputs.Count
+        if (output.Results is null || output.Results.Count != inputs.Count || output.Results.Select(x => x.ItemId).Distinct(StringComparer.Ordinal).Count() != inputs.Count
             || !output.Results.Select(x => x.ItemId).ToHashSet(StringComparer.Ordinal).SetEquals(expected))
             throw new InvalidDataException("Review feedback did not match every submitted response.");
-        if (output.Results.Any(x => x.SourceParagraphIds.Count == 0 || x.SourceParagraphIds.Any(id => !allowed.Contains(id))))
+        if (output.Results.Any(x => x.SpellingCorrections is null || x.UnclearWordingSuggestions is null || x.SourceParagraphIds is null
+            || x.SourceParagraphIds.Count == 0 || x.SourceParagraphIds.Any(id => !allowed.Contains(id))))
             throw new InvalidDataException("Review feedback cited a source outside this section.");
+        var byId = inputs.ToDictionary(x => x.ItemId, StringComparer.Ordinal);
+        foreach (var result in output.Results)
+            ValidateWritingCorrections(new(result.UnderstandingStatus, result.UnderstandingFeedback, result.GrammarFeedback,
+                result.SpellingCorrections, result.UnclearWordingSuggestions, result.SourceParagraphIds), byId[result.ItemId].Answer);
     }
 
     private async Task<ChapterReviewDto> PersistBatchAsync(Guid ownerId, Guid bookId, Guid reviewId, Guid attemptId, string inputHash,
@@ -367,30 +416,42 @@ public sealed class ChapterReviewService
                 var paragraphs = await ParagraphsForReview(review, ct);
                 var allowed = paragraphs.Select(x => x.Id).ToHashSet();
                 var pendingResponses = responses.Where(response => response.Kind == "summary"
-                    ? !review.SummaryAttempts.Any(x => x.Id == response.SubmissionId || x.Response == response.Text.Trim())
-                    : !review.Questions.Single(x => x.Id == response.QuestionId).Answers.Any(x => x.Id == response.SubmissionId || x.Response == response.Text.Trim())).ToArray();
+                    ? review.SummaryAttempts.OrderBy(x => x.Revision).LastOrDefault()?.Id != response.SubmissionId
+                    : review.Questions.Single(x => x.Id == response.QuestionId).Answers.OrderBy(x => x.Revision).LastOrDefault()?.Id != response.SubmissionId).ToArray();
+                foreach (var response in pendingResponses)
+                {
+                    var currentRevision = response.Kind == "summary"
+                        ? review.SummaryAttempts.OrderBy(x => x.Revision).LastOrDefault()?.Revision
+                        : review.Questions.Single(x => x.Id == response.QuestionId).Answers.OrderBy(x => x.Revision).LastOrDefault()?.Revision;
+                    if (currentRevision != response.BaseRevision)
+                        throw new ArgumentException("A newer saved response replaced this review submission.");
+                }
                 var inputs = pendingResponses.Select(response => new ChapterReviewBatchAssessmentItem(response.SubmissionId.ToString("N"), response.Kind, "", "", response.Text, "", [])).ToArray();
                 ValidateBatchOutput(output, inputs, allowed);
                 var byId = output.Results.ToDictionary(x => x.ItemId, StringComparer.Ordinal);
                 foreach (var response in responses.Where(x => x.Kind == "question"))
                 {
                     var question = review.Questions.Single(x => x.Id == response.QuestionId);
-                    if (question.Answers.Any(x => x.Id == response.SubmissionId || x.Response == response.Text.Trim())) continue;
+                    if (question.Answers.Any(x => x.Id == response.SubmissionId)) continue;
                     if (!byId.TryGetValue(response.SubmissionId.ToString("N"), out var result)) throw new InvalidDataException("Saved feedback did not match this response.");
-                    var assessment = NormalizeAssessment(new(result.UnderstandingStatus, result.UnderstandingFeedback, result.GrammarFeedback, result.SourceParagraphIds), response.Text, question.Prompt, question.AnswerGuide);
+                    var assessment = NormalizeAssessment(new(result.UnderstandingStatus, result.UnderstandingFeedback, result.GrammarFeedback,
+                        result.SpellingCorrections, result.UnclearWordingSuggestions, result.SourceParagraphIds), response.Text, question.Prompt, question.AnswerGuide);
                     db.ChapterReviewAnswers.Add(new() { Id = response.SubmissionId, QuestionId = question.Id, Revision = question.Answers.Count == 0 ? 0 : question.Answers.Max(x => x.Revision) + 1,
                         Response = response.Text.Trim(), UnderstandingStatus = ToAnswerStatus(assessment.UnderstandingStatus), UnderstandingFeedback = assessment.UnderstandingFeedback,
-                        GrammarFeedback = assessment.GrammarFeedback, SourceParagraphIdsJson = JsonSerializer.Serialize(assessment.SourceParagraphIds, JsonOptions), CreatedAt = clock.GetUtcNow() });
+                        GrammarFeedback = assessment.GrammarFeedback, WritingCorrectionsJson = SerializeWritingCorrections(assessment),
+                        SourceParagraphIdsJson = JsonSerializer.Serialize(assessment.SourceParagraphIds, JsonOptions), CreatedAt = clock.GetUtcNow() });
                     question.DraftAnswer = null; question.LastAssessedInputHash = InputHash(response.Text);
                 }
-                var summaryResponse = responses.Single(x => x.Kind == "summary");
-                if (!review.SummaryAttempts.Any(x => x.Id == summaryResponse.SubmissionId || x.Response == summaryResponse.Text.Trim()))
+                var summaryResponse = responses.SingleOrDefault(x => x.Kind == "summary");
+                if (summaryResponse is not null && !review.SummaryAttempts.Any(x => x.Id == summaryResponse.SubmissionId))
                 {
                     if (!byId.TryGetValue(summaryResponse.SubmissionId.ToString("N"), out var result)) throw new InvalidDataException("Saved feedback did not match the summary.");
-                    var assessment = NormalizeAssessment(new(result.UnderstandingStatus, result.UnderstandingFeedback, result.GrammarFeedback, result.SourceParagraphIds), summaryResponse.Text, review.SummaryPrompt, review.SummaryGuide);
+                    var assessment = NormalizeAssessment(new(result.UnderstandingStatus, result.UnderstandingFeedback, result.GrammarFeedback,
+                        result.SpellingCorrections, result.UnclearWordingSuggestions, result.SourceParagraphIds), summaryResponse.Text, review.SummaryPrompt, review.SummaryGuide);
                     db.ChapterReviewSummaryAttempts.Add(new() { Id = summaryResponse.SubmissionId, ReviewId = review.Id, Revision = review.SummaryAttempts.Count == 0 ? 0 : review.SummaryAttempts.Max(x => x.Revision) + 1,
                         Response = summaryResponse.Text.Trim(), UnderstandingStatus = ToAnswerStatus(assessment.UnderstandingStatus), UnderstandingFeedback = assessment.UnderstandingFeedback,
-                        GrammarFeedback = assessment.GrammarFeedback, SourceParagraphIdsJson = JsonSerializer.Serialize(assessment.SourceParagraphIds, JsonOptions), CreatedAt = clock.GetUtcNow() });
+                        GrammarFeedback = assessment.GrammarFeedback, WritingCorrectionsJson = SerializeWritingCorrections(assessment),
+                        SourceParagraphIdsJson = JsonSerializer.Serialize(assessment.SourceParagraphIds, JsonOptions), CreatedAt = clock.GetUtcNow() });
                     review.SummaryDraft = null; review.LastSummaryAssessedInputHash = InputHash(summaryResponse.Text);
                 }
                 review.BatchAssessmentAttemptId = null; review.BatchAssessmentInputHash = null; review.BatchAssessmentLeaseExpiresAt = null;
@@ -420,7 +481,7 @@ public sealed class ChapterReviewService
         var question = review?.Questions.SingleOrDefault(x => x.Id == questionId);
         var answer = question?.Answers.OrderBy(x => x.Revision).LastOrDefault();
         if (review is null || question is null || answer is null) return null;
-        var version = FeedbackVersion(answer.Response, answer.UnderstandingStatus, answer.UnderstandingFeedback, answer.GrammarFeedback, answer.SourceParagraphIdsJson);
+        var version = FeedbackVersion(answer.Response, answer.UnderstandingStatus, answer.UnderstandingFeedback, answer.GrammarFeedback, answer.WritingCorrectionsJson, answer.SourceParagraphIdsJson);
         if (answer.FeedbackExplanationVersionHash == version && !string.IsNullOrWhiteSpace(answer.FeedbackExplanation)) return await GetAsync(ownerId, bookId, reviewId, ct);
         var now = clock.GetUtcNow();
         var reserved = await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"ChapterReviewAnswers\" SET \"ExplanationAttemptId\" = {requestId}, \"ExplanationInputHash\" = {version}, \"ExplanationLeaseExpiresAt\" = {now.AddMinutes(Math.Clamp(options.ReservationMinutes, 1, 15))} WHERE \"Id\" = {answer.Id} AND (\"ExplanationAttemptId\" IS NULL OR \"ExplanationLeaseExpiresAt\" IS NULL OR \"ExplanationLeaseExpiresAt\" < {now})", ct);
@@ -430,6 +491,7 @@ public sealed class ChapterReviewService
         {
             var output = ParseExplanation(await ai.CompleteStructuredAsync("chapter_review_feedback_explanation", new ChapterReviewFeedbackExplanationInput(
                 "question", question.Prompt, answer.Response, answer.UnderstandingStatus.ToString(), answer.UnderstandingFeedback, answer.GrammarFeedback,
+                ReadWritingCorrections(answer.WritingCorrectionsJson),
                 string.Join("\n", paragraphs.Where(x => ids.Contains(x.Id)).Select(x => x.Text))), ct));
             await db.ChapterReviewAnswers.Where(x => x.Id == answer.Id && x.ExplanationAttemptId == requestId && x.ExplanationInputHash == version)
                 .ExecuteUpdateAsync(x => x.SetProperty(y => y.FeedbackExplanation, output.Explanation).SetProperty(y => y.FeedbackExplanationVersionHash, version)
@@ -445,7 +507,7 @@ public sealed class ChapterReviewService
         var review = await Query().SingleOrDefaultAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId, ct);
         var answer = review?.SummaryAttempts.OrderBy(x => x.Revision).LastOrDefault();
         if (review is null || answer is null) return null;
-        var version = FeedbackVersion(answer.Response, answer.UnderstandingStatus, answer.UnderstandingFeedback, answer.GrammarFeedback, answer.SourceParagraphIdsJson);
+        var version = FeedbackVersion(answer.Response, answer.UnderstandingStatus, answer.UnderstandingFeedback, answer.GrammarFeedback, answer.WritingCorrectionsJson, answer.SourceParagraphIdsJson);
         if (answer.FeedbackExplanationVersionHash == version && !string.IsNullOrWhiteSpace(answer.FeedbackExplanation)) return await GetAsync(ownerId, bookId, reviewId, ct);
         var now = clock.GetUtcNow();
         var reserved = await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"ChapterReviewSummaryAttempts\" SET \"ExplanationAttemptId\" = {requestId}, \"ExplanationInputHash\" = {version}, \"ExplanationLeaseExpiresAt\" = {now.AddMinutes(Math.Clamp(options.ReservationMinutes, 1, 15))} WHERE \"Id\" = {answer.Id} AND (\"ExplanationAttemptId\" IS NULL OR \"ExplanationLeaseExpiresAt\" IS NULL OR \"ExplanationLeaseExpiresAt\" < {now})", ct);
@@ -455,6 +517,7 @@ public sealed class ChapterReviewService
         {
             var output = ParseExplanation(await ai.CompleteStructuredAsync("chapter_review_feedback_explanation", new ChapterReviewFeedbackExplanationInput(
                 "summary", review.SummaryPrompt, answer.Response, answer.UnderstandingStatus.ToString(), answer.UnderstandingFeedback, answer.GrammarFeedback,
+                ReadWritingCorrections(answer.WritingCorrectionsJson),
                 string.Join("\n", paragraphs.Where(x => ids.Contains(x.Id)).Select(x => x.Text))), ct));
             await db.ChapterReviewSummaryAttempts.Where(x => x.Id == answer.Id && x.ExplanationAttemptId == requestId && x.ExplanationInputHash == version)
                 .ExecuteUpdateAsync(x => x.SetProperty(y => y.FeedbackExplanation, output.Explanation).SetProperty(y => y.FeedbackExplanationVersionHash, version)
@@ -473,8 +536,8 @@ public sealed class ChapterReviewService
         if (output is null || string.IsNullOrWhiteSpace(output.Explanation) || output.Explanation.Length > 3000) throw new InvalidDataException("The feedback explanation returned invalid content.");
         return output with { Explanation = output.Explanation.Trim() };
     }
-    private static string FeedbackVersion(string response, ChapterReviewAnswerStatus status, string understanding, string grammar, string sources) =>
-        InputHash($"{response}\n{status}\n{understanding}\n{grammar}\n{sources}");
+    private static string FeedbackVersion(string response, ChapterReviewAnswerStatus status, string understanding, string grammar, string? corrections, string sources) =>
+        InputHash($"{response}\n{status}\n{understanding}\n{grammar}\n{corrections}\n{sources}");
 
     public async Task<ChapterReviewDto?> ContinueAnywayAsync(Guid ownerId, Guid bookId, Guid reviewId, CancellationToken ct)
     {
@@ -683,7 +746,10 @@ public sealed class ChapterReviewService
     private static ChapterReviewAssessmentOutput ParseAssessment(string raw, HashSet<Guid> allowed)
     {
         var output = JsonSerializer.Deserialize<ChapterReviewAssessmentOutput>(raw, JsonOptions) ?? throw new InvalidDataException("Review feedback returned no content.");
-        if (output.UnderstandingStatus is not ("understood" or "partially_understood" or "needs_revision") || string.IsNullOrWhiteSpace(output.UnderstandingFeedback) || string.IsNullOrWhiteSpace(output.GrammarFeedback) || output.SourceParagraphIds.Any(id => !allowed.Contains(id))) throw new InvalidDataException("Review feedback returned invalid content.");
+        if (output.UnderstandingStatus is not ("understood" or "partially_understood" or "needs_revision")
+            || string.IsNullOrWhiteSpace(output.UnderstandingFeedback) || string.IsNullOrWhiteSpace(output.GrammarFeedback)
+            || output.SpellingCorrections is null || output.UnclearWordingSuggestions is null || output.SourceParagraphIds is null
+            || output.SourceParagraphIds.Any(id => !allowed.Contains(id))) throw new InvalidDataException("Review feedback returned invalid content.");
         return output;
     }
     private static ChapterReviewAnswerStatus ToAnswerStatus(string status) => status switch
@@ -694,6 +760,7 @@ public sealed class ChapterReviewService
     };
     private static ChapterReviewAssessmentOutput NormalizeAssessment(ChapterReviewAssessmentOutput assessment, string answer, string prompt, string answerGuide)
     {
+        ValidateWritingCorrections(assessment, answer);
         var normalizedAnswer = NormalizeWords(answer);
         var normalizedPrompt = NormalizeWords(prompt);
         var explicitUncertainty = normalizedAnswer is "idontknow" or "idonotknow" or "imnotsure" or "iamnotsure" or "notsure" or "noidea";
@@ -718,19 +785,46 @@ public sealed class ChapterReviewService
             : repeatsQuestion
                 ? "The wording is readable, but repeating the question does not demonstrate understanding."
                 : "Grammar cannot be assessed from random or uninterpretable text.";
-        return assessment with { UnderstandingStatus = "needs_revision", UnderstandingFeedback = understanding, GrammarFeedback = grammar };
+        return assessment with { UnderstandingStatus = "needs_revision", UnderstandingFeedback = understanding, GrammarFeedback = grammar,
+            SpellingCorrections = [], UnclearWordingSuggestions = [] };
+    }
+    private static void ValidateWritingCorrections(ChapterReviewAssessmentOutput assessment, string answer)
+    {
+        if (assessment.SpellingCorrections.Count > 12 || assessment.UnclearWordingSuggestions.Count > 8
+            || assessment.SpellingCorrections.Any(x => string.IsNullOrWhiteSpace(x.Original) || string.IsNullOrWhiteSpace(x.Correction)
+                || x.Original.Length > 120 || x.Correction.Length > 120 || !answer.Contains(x.Original, StringComparison.OrdinalIgnoreCase))
+            || assessment.UnclearWordingSuggestions.Any(x => string.IsNullOrWhiteSpace(x.Original) || string.IsNullOrWhiteSpace(x.Suggestion)
+                || x.Original.Length > 300 || x.Suggestion.Length > 500 || !answer.Contains(x.Original, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Review feedback returned writing corrections that do not match the submitted response.");
+    }
+    private static string SerializeWritingCorrections(ChapterReviewAssessmentOutput assessment) =>
+        JsonSerializer.Serialize(new ReviewWritingCorrections(assessment.SpellingCorrections, assessment.UnclearWordingSuggestions), JsonOptions);
+    private static ReviewWritingCorrections? ReadWritingCorrections(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<ReviewWritingCorrections>(json, JsonOptions); }
+        catch { return null; }
     }
     private static string NormalizeWords(string value) => new(value.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
     private static HashSet<Guid> ReadIds(string json) => JsonSerializer.Deserialize<Guid[]>(json, JsonOptions)?.ToHashSet() ?? [];
     private static ChapterReviewDto Map(ChapterReview review, IReadOnlyList<Paragraph> paragraphs)
     {
         var pages = paragraphs.ToDictionary(x => x.Id, x => x.PageNumber);
-        static ReviewFeedbackDto Feedback(ChapterReviewAnswerStatus status, string understanding, string grammar, string sourceIds, string? explanation, IReadOnlyDictionary<Guid, int> pages) => new(status switch { ChapterReviewAnswerStatus.Understood => "understood", ChapterReviewAnswerStatus.PartiallyUnderstood => "partially_understood", _ => "needs_revision" }, understanding, grammar, ReadIds(sourceIds).Where(pages.ContainsKey).Select(id => pages[id]).Distinct().Order().ToArray(), explanation);
-        var questions = review.Questions.OrderBy(x => x.Order).Select(q => { var a = q.Answers.OrderBy(x => x.Revision).LastOrDefault(); return new ReviewQuestionDto(q.Id, q.Order, q.Prompt, q.DraftAnswer, a?.Response, a?.Revision, a is null ? null : Feedback(a.UnderstandingStatus, a.UnderstandingFeedback, a.GrammarFeedback, a.SourceParagraphIdsJson, a.FeedbackExplanation, pages)); }).ToArray();
+        static ReviewFeedbackDto Feedback(ChapterReviewAnswerStatus status, string understanding, string grammar, string? correctionsJson, string sourceIds, string? explanation, IReadOnlyDictionary<Guid, int> pages)
+        {
+            var corrections = ReadWritingCorrections(correctionsJson);
+            var writing = new ReviewWritingFeedbackDto(
+                corrections?.Spelling.Select(x => new ReviewSpellingCorrectionDto(x.Original, x.Correction)).ToArray() ?? [], grammar,
+                corrections?.UnclearWording.Select(x => new ReviewWordingSuggestionDto(x.Original, x.Suggestion)).ToArray() ?? [],
+                corrections is not null);
+            return new(status switch { ChapterReviewAnswerStatus.Understood => "understood", ChapterReviewAnswerStatus.PartiallyUnderstood => "partially_understood", _ => "needs_revision" },
+                understanding, writing, ReadIds(sourceIds).Where(pages.ContainsKey).Select(id => pages[id]).Distinct().Order().ToArray(), explanation);
+        }
+        var questions = review.Questions.OrderBy(x => x.Order).Select(q => { var a = q.Answers.OrderBy(x => x.Revision).LastOrDefault(); return new ReviewQuestionDto(q.Id, q.Order, q.Prompt, q.DraftAnswer, a?.Response, a?.Revision, a is null ? null : Feedback(a.UnderstandingStatus, a.UnderstandingFeedback, a.GrammarFeedback, a.WritingCorrectionsJson, a.SourceParagraphIdsJson, a.FeedbackExplanation, pages)); }).ToArray();
         var summary = review.SummaryAttempts.OrderBy(x => x.Revision).LastOrDefault();
         return new ChapterReviewDto(review.Id, review.BookId, review.ChapterSnapshotId, review.SectionTitle, review.Status.ToString().ToLowerInvariant(), review.GenerationStatus.ToString().ToLowerInvariant(), review.GenerationFailureCode, review.GenerationFailure, review.GenerationRecoveryToken,
             review.BatchAssessmentFailureCode, review.BatchAssessmentFailureMessage, review.BatchAssessmentRecoveryToken, questions,
-            new ReviewSummaryDto(review.SummaryPrompt, review.SummaryDraft, summary?.Response, summary?.Revision, summary is null ? null : Feedback(summary.UnderstandingStatus, summary.UnderstandingFeedback, summary.GrammarFeedback, summary.SourceParagraphIdsJson, summary.FeedbackExplanation, pages)),
+            new ReviewSummaryDto(review.SummaryPrompt, review.SummaryDraft, summary?.Response, summary?.Revision, summary is null ? null : Feedback(summary.UnderstandingStatus, summary.UnderstandingFeedback, summary.GrammarFeedback, summary.WritingCorrectionsJson, summary.SourceParagraphIdsJson, summary.FeedbackExplanation, pages)),
             review.Status == ChapterReviewStatus.NeedsRevisit || review.Status == ChapterReviewStatus.Completed, review.UpdatedAt);
     }
 

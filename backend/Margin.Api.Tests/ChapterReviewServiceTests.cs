@@ -291,6 +291,181 @@ public sealed class ChapterReviewServiceTests : IDisposable
             .Append(new("summary", null, "The section connects practice and progress over time.", Guid.NewGuid())).ToArray());
 
     [Fact]
+    public async Task Multiple_revisions_are_assessed_once_while_unchanged_items_are_not_reassessed()
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+        var callsAfterInitial = ai.Calls;
+        var unchanged = new SubmitReviewBatchRequest(Guid.NewGuid(),
+            [new("question", review!.Questions[2].Id, review.Questions[2].SubmittedText!, Guid.NewGuid(), review.Questions[2].Revision)]);
+
+        var same = await service.SubmitBatchAsync(owner, bookId, review.Id, unchanged, TestContext.Current.CancellationToken);
+        Assert.Equal(callsAfterInitial, ai.Calls);
+        Assert.Equal(0, same!.Questions[2].Revision);
+
+        var requestId = Guid.NewGuid();
+        var revisionRequest = new SubmitReviewBatchRequest(requestId,
+        [
+            new("question", review.Questions[0].Id, "A nonconcious habit can become conscious through practice and progress.", Guid.NewGuid(), review.Questions[0].Revision),
+            new("question", review.Questions[1].Id, "This sort of thing connects deliberate practice with lasting progress.", Guid.NewGuid(), review.Questions[1].Revision),
+            new("summary", null, "The revised summary connects practice, feedback, and progress.", Guid.NewGuid(), review.Summary.Revision)
+        ]);
+        var revised = await service.SubmitBatchAsync(owner, bookId, review.Id, revisionRequest, TestContext.Current.CancellationToken);
+        var duplicate = await service.SubmitBatchAsync(owner, bookId, review.Id, revisionRequest, TestContext.Current.CancellationToken);
+
+        Assert.Equal(callsAfterInitial + 1, ai.Calls);
+        Assert.Equal(1, revised!.Questions[0].Revision);
+        Assert.Equal(1, revised.Questions[1].Revision);
+        Assert.Equal(0, revised.Questions[2].Revision);
+        Assert.Equal(1, revised.Summary.Revision);
+        Assert.Equal("nonconcious", revised.Questions[0].Feedback!.Writing.Spelling.Single().Original);
+        Assert.Equal("nonconscious", revised.Questions[0].Feedback.Writing.Spelling.Single().Correction);
+        Assert.Contains("may mean", revised.Questions[1].Feedback!.Writing.UnclearWording.Single().Suggestion, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(revised.UpdatedAt, duplicate!.UpdatedAt);
+
+        var callsAfterRevision = ai.Calls;
+        var reopened = await service.GetAsync(owner, bookId, review.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(callsAfterRevision, ai.Calls);
+        Assert.Equal(1, reopened!.Questions[0].Revision);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.SubmitBatchAsync(owner, bookId, review.Id,
+            new(Guid.NewGuid(), [new("question", review.Questions[0].Id, "A stale changed response about progress.", Guid.NewGuid(), 0)]), TestContext.Current.CancellationToken));
+        Assert.Equal(callsAfterRevision, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Reusing_a_saved_submission_id_with_different_text_is_rejected_without_grading()
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var first = Batch(review!);
+        review = await service.SubmitBatchAsync(owner, bookId, review.Id, first, TestContext.Current.CancellationToken);
+        var calls = ai.Calls;
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.SubmitBatchAsync(owner, bookId, review!.Id,
+            new(Guid.NewGuid(), [first.Responses[0] with { Text = "Different writing using an already completed submission identifier." }]),
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(calls, ai.Calls);
+        Assert.Equal(first.Responses[0].Text, review!.Questions[0].SubmittedText);
+    }
+
+    [Fact]
+    public async Task Revision_timeout_preserves_previous_assessment_and_does_not_retry()
+    {
+        var initialAi = new DeterministicTestAiClient();
+        Guid reviewId; Guid questionId; string original;
+        await using (var setup = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(setup, initialAi, TimeProvider.System);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+            reviewId = review!.Id; questionId = review.Questions[0].Id; original = review.Questions[0].SubmittedText!;
+        }
+        var failingAi = new BatchFailureAiClient();
+        await using var db = new MarginDbContext(options);
+        var resumed = new ChapterReviewService(db, failingAi, TimeProvider.System);
+        var request = new SubmitReviewBatchRequest(Guid.NewGuid(),
+            [new("question", questionId, "A changed response that remains safely drafted after timeout.", Guid.NewGuid(), 0)]);
+
+        var failed = await resumed.SubmitBatchAsync(owner, bookId, reviewId, request, TestContext.Current.CancellationToken);
+        var reopened = await resumed.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
+
+        Assert.Equal("review_batch_outcome_unknown", failed!.BatchFailureCode);
+        Assert.Equal(original, failed.Questions[0].SubmittedText);
+        Assert.Equal(original, reopened!.Questions[0].SubmittedText);
+        Assert.Equal(1, failingAi.BatchCalls);
+        var duplicate = await resumed.SubmitBatchAsync(owner, bookId, reviewId, request, TestContext.Current.CancellationToken);
+        Assert.Equal("review_batch_outcome_unknown", duplicate!.BatchFailureCode);
+        Assert.Equal(1, failingAi.BatchCalls);
+    }
+
+    [Fact]
+    public async Task Malformed_revision_writing_correction_is_rejected_atomically_and_preserves_previous_feedback()
+    {
+        var initialAi = new DeterministicTestAiClient();
+        Guid reviewId; Guid questionId; string original;
+        await using (var setup = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(setup, initialAi, TimeProvider.System);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+            reviewId = review!.Id; questionId = review.Questions[0].Id; original = review.Questions[0].SubmittedText!;
+        }
+        var malformedAi = new InvalidWritingCorrectionAiClient();
+        await using var db = new MarginDbContext(options);
+        var resumed = new ChapterReviewService(db, malformedAi, TimeProvider.System);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => resumed.SubmitBatchAsync(owner, bookId, reviewId,
+            new(Guid.NewGuid(), [new("question", questionId, "A valid changed response about practice and progress.", Guid.NewGuid(), 0)]),
+            TestContext.Current.CancellationToken));
+        var reopened = await resumed.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, malformedAi.BatchCalls);
+        Assert.Equal(original, reopened!.Questions[0].SubmittedText);
+        Assert.Equal(0, reopened.Questions[0].Revision);
+    }
+
+    [Fact]
+    public async Task Revision_batch_save_failure_preserves_old_feedback_and_recovers_without_another_call()
+    {
+        var protection = new EphemeralDataProtectionProvider();
+        var ai = new DeterministicTestAiClient();
+        Guid reviewId; Guid questionId; string original;
+        await using (var setup = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(setup, ai, protection, Options.Create(new AiOptions()), TimeProvider.System, NullLogger<ChapterReviewService>.Instance);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+            reviewId = review!.Id; questionId = review.Questions[0].Id; original = review.Questions[0].SubmittedText!;
+        }
+        var failingOptions = new DbContextOptionsBuilder<MarginDbContext>().UseSqlite(connection).AddInterceptors(new FailAnswerInsertInterceptor(3)).Options;
+        string token;
+        await using (var failing = new MarginDbContext(failingOptions))
+        {
+            var service = new ChapterReviewService(failing, ai, protection, Options.Create(new AiOptions()), TimeProvider.System, NullLogger<ChapterReviewService>.Instance);
+            var failed = await service.SubmitBatchAsync(owner, bookId, reviewId,
+                new(Guid.NewGuid(), [new("question", questionId, "A revised answer connects practice with durable progress.", Guid.NewGuid(), 0)]), TestContext.Current.CancellationToken);
+            Assert.Equal("review_batch_save_failed", failed!.BatchFailureCode);
+            Assert.Equal(original, failed.Questions[0].SubmittedText);
+            Assert.Equal(0, failed.Questions[0].Revision);
+            token = failed.BatchRecoveryToken!;
+        }
+        var callsAfterGeneration = ai.Calls;
+        await using var recoveredDb = new MarginDbContext(options);
+        var recoveredService = new ChapterReviewService(recoveredDb, ai, protection, Options.Create(new AiOptions()), TimeProvider.System, NullLogger<ChapterReviewService>.Instance);
+        var recovered = await recoveredService.RetryBatchSaveAsync(owner, bookId, reviewId, token, TestContext.Current.CancellationToken);
+        Assert.Equal(callsAfterGeneration, ai.Calls);
+        Assert.Equal(1, recovered!.Questions[0].Revision);
+        Assert.Equal("A revised answer connects practice with durable progress.", recovered.Questions[0].SubmittedText);
+    }
+
+    [Fact]
+    public async Task Historical_writing_feedback_remains_readable_without_invented_corrections_or_ai_calls()
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+        await db.ChapterReviewAnswers.Where(x => x.QuestionId == review!.Questions[0].Id).ExecuteUpdateAsync(x => x.SetProperty(y => y.WritingCorrectionsJson, (string?)null), TestContext.Current.CancellationToken);
+        await db.ChapterReviewSummaryAttempts.Where(x => x.ReviewId == review!.Id).ExecuteUpdateAsync(x => x.SetProperty(y => y.WritingCorrectionsJson, (string?)null), TestContext.Current.CancellationToken);
+        var calls = ai.Calls; db.ChangeTracker.Clear();
+
+        var historical = await service.GetAsync(owner, bookId, review.Id, TestContext.Current.CancellationToken);
+
+        Assert.Equal(calls, ai.Calls);
+        Assert.False(historical!.Questions[0].Feedback!.Writing.IsStructured);
+        Assert.Empty(historical.Questions[0].Feedback.Writing.Spelling);
+        Assert.NotEmpty(historical.Questions[0].Feedback.Writing.Grammar);
+        Assert.False(historical.Summary.Feedback!.Writing.IsStructured);
+    }
+
+    [Fact]
     public async Task Reopening_and_reloading_a_completed_review_returns_all_saved_feedback_without_AI_calls()
     {
         var ai = new DeterministicTestAiClient();
@@ -863,6 +1038,24 @@ public sealed class ChapterReviewServiceTests : IDisposable
         {
             if (operation == "chapter_review_assessment_batch") { BatchCalls++; throw new AiProviderException("ai_timeout", "Timed out.", true); }
             return inner.CompleteStructuredAsync(operation, input, cancellationToken);
+        }
+    }
+
+    private sealed class InvalidWritingCorrectionAiClient : IAiClient
+    {
+        private readonly DeterministicTestAiClient inner = new();
+        public int BatchCalls { get; private set; }
+        public bool IsConfigured => true; public string ProviderLabel => "test"; public string Model => "test";
+        public async Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            var raw = await inner.CompleteStructuredAsync(operation, input, cancellationToken);
+            if (operation != "chapter_review_assessment_batch") return raw;
+            BatchCalls++;
+            using var document = JsonDocument.Parse(raw);
+            var results = document.RootElement.GetProperty("results").EnumerateArray()
+                .Select(x => JsonSerializer.Deserialize<Dictionary<string, object?>>(x.GetRawText())!).ToArray();
+            results[0]["spellingCorrections"] = new[] { new { original = "not in the submitted answer", correction = "replacement" } };
+            return JsonSerializer.Serialize(new { results });
         }
     }
 

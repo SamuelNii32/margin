@@ -6,11 +6,20 @@ public sealed record StartChapterReviewRequest(Guid RequestId);
 public sealed record RetryChapterReviewSaveRequest(string RecoveryToken);
 public sealed record SaveReviewDraftRequest(string Text);
 public sealed record SubmitReviewAnswerRequest(string Text, Guid SubmissionId);
-public sealed record ReviewBatchResponseRequest(string Kind, Guid? QuestionId, string Text, Guid SubmissionId);
+public sealed record ReviewBatchResponseRequest(string Kind, Guid? QuestionId, string Text, Guid SubmissionId, int? BaseRevision = null);
 public sealed record SubmitReviewBatchRequest(Guid RequestId, IReadOnlyList<ReviewBatchResponseRequest> Responses);
 public sealed record ExplainReviewFeedbackRequest(Guid RequestId);
 public sealed record RetryReviewBatchSaveRequest(string RecoveryToken);
-public sealed record ReviewFeedbackDto(string Status, string UnderstandingFeedback, string GrammarFeedback, IReadOnlyList<int> SourcePages, string? Explanation);
+public sealed record ReviewSpellingCorrectionDto(string Original, string Correction);
+public sealed record ReviewWordingSuggestionDto(string Original, string Suggestion);
+public sealed record ReviewWritingFeedbackDto(IReadOnlyList<ReviewSpellingCorrectionDto> Spelling, string Grammar,
+    IReadOnlyList<ReviewWordingSuggestionDto> UnclearWording, bool IsStructured);
+public sealed record ReviewFeedbackDto(string Status, string UnderstandingFeedback, ReviewWritingFeedbackDto Writing,
+    IReadOnlyList<int> SourcePages, string? Explanation)
+{
+    // Retain the historical response member for older deployed frontends while the structured writer UI rolls out.
+    public string GrammarFeedback => Writing.Grammar;
+}
 public sealed record ReviewQuestionDto(Guid Id, int Order, string Prompt, string? Draft, string? SubmittedText, int? Revision, ReviewFeedbackDto? Feedback);
 public sealed record ReviewSummaryDto(string Prompt, string? Draft, string? SubmittedText, int? Revision, ReviewFeedbackDto? Feedback);
 public sealed record ChapterReviewDto(Guid Id, Guid BookId, Guid ChapterId, string SectionTitle, string Status, string GenerationStatus,

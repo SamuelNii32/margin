@@ -161,6 +161,7 @@ public sealed class MarginDbContext(DbContextOptions<MarginDbContext> options) :
             entity.Property(x => x.UnderstandingStatus).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.UnderstandingFeedback).HasMaxLength(1500);
             entity.Property(x => x.GrammarFeedback).HasMaxLength(1500);
+            entity.Property(x => x.WritingCorrectionsJson).HasMaxLength(4000);
             entity.Property(x => x.SourceParagraphIdsJson).HasMaxLength(3000);
             entity.Property(x => x.ExplanationInputHash).HasMaxLength(64);
             entity.Property(x => x.FeedbackExplanation).HasMaxLength(3000);
@@ -174,6 +175,7 @@ public sealed class MarginDbContext(DbContextOptions<MarginDbContext> options) :
             entity.Property(x => x.UnderstandingStatus).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.UnderstandingFeedback).HasMaxLength(1500);
             entity.Property(x => x.GrammarFeedback).HasMaxLength(1500);
+            entity.Property(x => x.WritingCorrectionsJson).HasMaxLength(4000);
             entity.Property(x => x.SourceParagraphIdsJson).HasMaxLength(3000);
             entity.Property(x => x.ExplanationInputHash).HasMaxLength(64);
             entity.Property(x => x.FeedbackExplanation).HasMaxLength(3000);

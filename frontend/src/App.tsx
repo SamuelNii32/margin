@@ -26,7 +26,7 @@ function DestinationState({ route, message, navigate }: DestinationProps & { mes
   </div>
 }
 
-function BookDestination({ route, navigate }: DestinationProps) {
+function BookDestination({ route, navigate, accountId }: DestinationProps & { accountId: string }) {
   const [book, setBook] = useState<BookDetail>()
   const [error, setError] = useState('')
 
@@ -64,7 +64,7 @@ function BookDestination({ route, navigate }: DestinationProps) {
   }
 
   const next = book.chapters.filter(item => item.kind === 'chapter' && !item.isFrontMatter && item.order > chapter.order).sort((a, b) => a.order - b.order)[0]
-  return <ChapterReview book={book} chapter={chapter}
+  return <ChapterReview book={book} chapter={chapter} accountId={accountId}
     onBack={() => navigate({ name: 'reader', bookId: book.id, chapterId: chapter.id, intent: 'continue' })}
     onContents={() => navigate({ name: 'book', bookId: book.id })}
     onSplit={() => navigate({ name: 'book', bookId: book.id })}
@@ -76,6 +76,7 @@ function BookDestination({ route, navigate }: DestinationProps) {
 export function App() {
   const [route, setRoute] = useState<AppRoute>(() => routeFromLocation(window.location.pathname, window.location.search))
   const [authStatus, setAuthStatus] = useState<AuthStatus | 'loading'>(() => authRequired ? 'loading' : 'authenticated')
+  const [accountId, setAccountId] = useState(() => authRequired ? '' : 'local-development')
   const [authMessage, setAuthMessage] = useState('')
   const explicitSignOut = useRef(false)
 
@@ -94,6 +95,7 @@ export function App() {
       if (!active) return
       setAuthMessage(snapshot.message ?? '')
       setAuthStatus(snapshot.status)
+      setAccountId(snapshot.status === 'authenticated' ? snapshot.userId ?? '' : '')
     }
     const unsubscribe = subscribeAuth(apply)
     void initializeAuth().then(apply)
@@ -115,7 +117,7 @@ export function App() {
       onRead={(book, chapter, intent) => navigate({ name: 'reader', bookId: book.id, chapterId: chapter.id, intent })}
       onVocabulary={() => navigate({ name: 'vocabulary', bookId: route.bookId })} />
   }
-  if (route.name === 'reader' || route.name === 'review') return <BookDestination route={route} navigate={navigate} />
+  if (route.name === 'reader' || route.name === 'review') return <BookDestination route={route} navigate={navigate} accountId={accountId} />
   if (route.name === 'vocabulary') return <VocabularyNotes bookId={route.bookId} onBack={() => navigate(route.returnChapterId
     ? { name: 'reader', bookId: route.bookId, chapterId: route.returnChapterId, intent: 'continue' }
     : { name: 'book', bookId: route.bookId })} />
