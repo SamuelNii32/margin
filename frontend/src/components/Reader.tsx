@@ -4,6 +4,7 @@ import { hasUnsyncedChanges, readStoredProgress, requiresChapterReview, resolveR
 import { readingPositionSync } from '../readingPositionSync'
 import { rangeFromTextOffsets, selectionAnchor } from '../selectionAnchor'
 import { positionSelectionAction, selectionActionPresentation, vocabularyPresentation } from '../selectionPosition'
+import { readingPlaceCueDuration, readingPlaceCueParts } from '../readingPlaceCue'
 import type { BookDetail, Chapter, ReaderData, ReadingIntent, ReadingPosition, TextSelectionAnchor, VocabularyLookup } from '../types'
 import { VocabularyPanel } from './VocabularyPanel'
 import { createVocabularyRequestGate } from '../vocabularyRequestGate'
@@ -43,6 +44,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     window.innerWidth, window.matchMedia('(any-pointer: coarse)').matches))
   const [selectionBarHeight, setSelectionBarHeight] = useState(72)
   const [panelSelection, setPanelSelection] = useState<TextSelectionAnchor>()
+  const [readingPlaceCue, setReadingPlaceCue] = useState<TextSelectionAnchor>()
   const [vocabularyLookup, setVocabularyLookup] = useState<VocabularyLookup>()
   const [vocabularyLoading, setVocabularyLoading] = useState(false)
   const [vocabularyError, setVocabularyError] = useState('')
@@ -64,10 +66,30 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
   const vocabularyModeRef = useRef<VocabularyPresentation>(vocabularyMode)
   const vocabularyBlocksProgress = useRef(false)
   const pendingLayoutAnchor = useRef<LayoutAnchor | undefined>(undefined)
+  const readingPlaceCueTimer = useRef<number | undefined>(undefined)
   const vocabularyRequest = useRef(createVocabularyRequestGate())
   vocabularyModeRef.current = vocabularyMode
   selectionRef.current = selection
   vocabularyBlocksProgress.current = Boolean(panelSelection && vocabularyMode !== 'side')
+
+  const clearReadingPlaceCue = () => {
+    window.clearTimeout(readingPlaceCueTimer.current)
+    readingPlaceCueTimer.current = undefined
+    setReadingPlaceCue(undefined)
+  }
+
+  const showReadingPlaceCue = (occurrence: TextSelectionAnchor) => {
+    window.clearTimeout(readingPlaceCueTimer.current)
+    setReadingPlaceCue(occurrence)
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`p[data-paragraph-id="${occurrence.paragraphId}"]`)?.focus({ preventScroll: true })
+    })
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    readingPlaceCueTimer.current = window.setTimeout(() => {
+      readingPlaceCueTimer.current = undefined
+      setReadingPlaceCue(undefined)
+    }, readingPlaceCueDuration(reducedMotion))
+  }
 
   const captureLayoutAnchor = (paragraphId: string, offset: number, fallbackEnd?: number): LayoutAnchor | undefined => {
     const paragraph = document.querySelector<HTMLElement>(`p[data-paragraph-id="${paragraphId}"]`)
@@ -185,6 +207,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     previewOpen.current = false
     vocabularyOpen.current = false
     selectionRef.current = undefined
+    clearReadingPlaceCue()
     setSelection(undefined); setSelectionActionPosition(undefined); setSelectionMessage('')
     window.getSelection()?.removeAllRanges()
     setData(null); setLoadError(''); setRequiredReview(undefined); setSaveState('Saved'); setConflict(undefined)
@@ -218,7 +241,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       }
       setLoadError(reason instanceof Error ? reason.message : 'Could not open this section.')
     })
-    return () => { active = false; window.clearTimeout(saveTimer.current) }
+    return () => { active = false; window.clearTimeout(saveTimer.current); window.clearTimeout(readingPlaceCueTimer.current) }
   }, [book.id, chapter.id, intent])
 
   useEffect(() => {
@@ -339,6 +362,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       }
       const result = selectionAnchor(browserSelection.getRangeAt(0), articleRef.current)
       if (result.anchor) {
+        clearReadingPlaceCue()
         selectionRef.current = result.anchor
         setSelection(result.anchor)
       } else clearSelectionAction()
@@ -351,6 +375,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     }
     const onPointerDown = (event: PointerEvent) => {
       if (!articleRef.current?.contains(event.target as Node)) return
+      clearReadingPlaceCue()
       selecting = true; lastPointerType = event.pointerType || 'mouse'; window.clearTimeout(settleTimer); prepareActionUpdate()
     }
     const onPointerEnd = () => {
@@ -442,6 +467,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
 
   const explainSelection = (captured = selection) => {
     if (!captured || vocabularyLoading) return
+    clearReadingPlaceCue()
     const openingSidePanel = vocabularyModeRef.current === 'side' && !panelSelection
     const anchor = captureLayoutAnchor(captured.paragraphId, captured.startOffset, captured.endOffset)
     if (anchor) pendingLayoutAnchor.current = anchor
@@ -460,6 +486,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
   }
 
   const closeVocabulary = () => {
+    const closedOccurrence = panelSelection
     const closingSidePanel = vocabularyModeRef.current === 'side'
     if (closingSidePanel) {
       pendingLayoutAnchor.current = captureCurrentReadingAnchor()
@@ -469,6 +496,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     selectionRef.current = undefined
     setPanelSelection(undefined); setSelection(undefined); setVocabularyLookup(undefined); setVocabularyError(''); setVocabularyErrorCode(undefined); setVocabularyErrorSource(undefined); setVocabularyLoading(false)
     vocabularyOpen.current = false
+    if (closedOccurrence) showReadingPlaceCue(closedOccurrence)
     if (!closingSidePanel || !pendingLayoutAnchor.current)
       window.setTimeout(() => { if (!previewOpen.current) progressSuppressed.current = false }, 180)
   }
@@ -522,9 +550,14 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       <div className="reading-heading"><p className="eyebrow">{chapter.kind === 'chapter' ? 'Adjustable extracted text' : chapter.kind.replace(/([A-Z])/g, ' $1')}</p><h1>{chapter.title}</h1><p>PDF pages {chapter.startPage}–{chapter.endPage} · Use page markers to check the original</p></div>
       <article ref={articleRef} className="prose" style={{ '--reader-size': `${fontSize}px` } as React.CSSProperties}>
         {data.paragraphs.map((paragraph, index) => <div className="paragraph-wrap" key={paragraph.id} id={`paragraph-${paragraph.id}`}>
-          <p data-paragraph-id={paragraph.id} data-page-number={paragraph.pageNumber}>{panelSelection?.paragraphId === paragraph.id
-            ? <>{paragraph.text.slice(0, panelSelection.startOffset)}<mark className="lookup-highlight">{paragraph.text.slice(panelSelection.startOffset, panelSelection.endOffset)}</mark>{paragraph.text.slice(panelSelection.endOffset)}</>
-            : paragraph.text}</p>{(index === 0 || paragraph.pageNumber !== data.paragraphs[index - 1].pageNumber) && <button className="page-reference" onClick={() => openPreview(paragraph.pageNumber)} aria-label={`Preview original PDF at page ${paragraph.pageNumber}`}>p. {paragraph.pageNumber} ↗</button>}
+          {(() => {
+            const openParts = readingPlaceCueParts(paragraph.text, paragraph.id, panelSelection)
+            const cueParts = readingPlaceCueParts(paragraph.text, paragraph.id, readingPlaceCue)
+            const parts = openParts ?? cueParts
+            return <p data-paragraph-id={paragraph.id} data-page-number={paragraph.pageNumber} tabIndex={cueParts ? -1 : undefined}>{parts
+              ? <>{parts.before}<mark className={`lookup-highlight${cueParts ? ' reading-place-cue' : ''}`}>{parts.selected}</mark>{parts.after}</>
+              : paragraph.text}</p>
+          })()}{(index === 0 || paragraph.pageNumber !== data.paragraphs[index - 1].pageNumber) && <button className="page-reference" onClick={() => openPreview(paragraph.pageNumber)} aria-label={`Preview original PDF at page ${paragraph.pageNumber}`}>p. {paragraph.pageNumber} ↗</button>}
         </div>)}
       </article>
       {requiresChapterReview(chapter) && book.contentsOrigin !== 'continuous' && <div className="review-invitation"><p className="eyebrow">Understanding check</p><h2>Finished this section?</h2><p>Answer three short questions and summarise the key ideas in your own words.</p><button className="primary" onClick={onReview}>{book.contentsOrigin === 'appCreated' ? 'Review this section' : 'Review this chapter'}</button></div>}

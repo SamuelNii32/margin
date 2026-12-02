@@ -5,12 +5,19 @@ import { normalizeSelectionOffsets, validateSelectionText } from '../src/selecti
 import { isRectVisible, positionSelectionAction, positionVocabularyCard, selectionActionPresentation, vocabularyPresentation, wideReaderLayout, wideReaderLayoutBreakpoint, wideReaderLayoutWidth } from '../src/selectionPosition.ts'
 import { createVocabularyRequestGate } from '../src/vocabularyRequestGate.ts'
 import { cardWheelDecision } from '../src/panelScroll.ts'
+import { readingPlaceCueDuration, readingPlaceCueParts } from '../src/readingPlaceCue.ts'
+import type { TextSelectionAnchor } from '../src/types.ts'
 
 const reader = readFileSync(new URL('../src/components/Reader.tsx', import.meta.url), 'utf8')
 const panel = readFileSync(new URL('../src/components/VocabularyPanel.tsx', import.meta.url), 'utf8')
 const notes = readFileSync(new URL('../src/components/VocabularyNotes.tsx', import.meta.url), 'utf8')
 const api = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8')
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+
+const cue = (paragraphId: string, startOffset: number, selectedText: string): TextSelectionAnchor => ({
+  paragraphId, startOffset, endOffset: startOffset + selectedText.length, selectedText, pageNumber: 1,
+  rect: { left: 0, right: 1, top: 0, bottom: 1, width: 1, height: 1 },
+})
 
 test('selection limits preserve apostrophes, hyphens, punctuation, and unicode', () => {
   assert.equal(validateSelectionText('author’s co‑operative'), undefined)
@@ -30,6 +37,21 @@ test('partial endpoint words expand without changing valid terms', () => {
   assert.deepEqual(normalizeSelectionOffsets('find durable progress here', 7, 18), {
     startOffset: 5, endOffset: 21, selectedText: 'durable progress', expandedFrom: 'rable progr',
   })
+})
+
+test('reading-place cues preserve one exact repeated occurrence and wrapped phrases', () => {
+  const repeated = 'Practice becomes durable when practice is deliberate.'
+  assert.deepEqual(readingPlaceCueParts(repeated, 'repeated', cue('repeated', 30, 'practice')), {
+    before: 'Practice becomes durable when ', selected: 'practice', after: ' is deliberate.',
+  })
+  const phrase = 'A multi-word phrase can wrap naturally without losing its source offsets.'
+  assert.deepEqual(readingPlaceCueParts(phrase, 'phrase', cue('phrase', 2, 'multi-word phrase')), {
+    before: 'A ', selected: 'multi-word phrase', after: ' can wrap naturally without losing its source offsets.',
+  })
+  assert.equal(readingPlaceCueParts(phrase, 'another-paragraph', cue('phrase', 2, 'multi-word phrase')), undefined)
+  assert.equal(readingPlaceCueParts(phrase, 'phrase', cue('phrase', 2, 'different phrase')), undefined)
+  assert.equal(readingPlaceCueDuration(false), 1800)
+  assert.equal(readingPlaceCueDuration(true), 900)
 })
 
 test('context action clamps while the desktop card prefers margins then clears the selection vertically', () => {
@@ -96,6 +118,14 @@ test('reader captures paragraph anchors and only blocks progress for overlay voc
   assert.match(reader, /vocabulary-side-open/)
   assert.match(reader, /vocabularyModeRef\.current !== 'side'/)
   assert.match(reader, /onPreviewSource=\{openPreview\}/)
+  assert.match(reader, /showReadingPlaceCue\(closedOccurrence\)/)
+  assert.match(reader, /focus\(\{ preventScroll: true \}\)/)
+  assert.match(reader, /readingPlaceCueParts\(paragraph\.text, paragraph\.id, readingPlaceCue\)/)
+  assert.match(reader, /clearReadingPlaceCue\(\)[\s\S]*selectionRef\.current = result\.anchor/)
+  assert.match(reader, /clearReadingPlaceCue\(\)[\s\S]*setData\(null\)/)
+  const closeHandler = reader.slice(reader.indexOf('const closeVocabulary ='), reader.indexOf('const retryGeneration ='))
+  assert.match(closeHandler, /showReadingPlaceCue\(closedOccurrence\)/)
+  assert.doesNotMatch(closeHandler, /explainVocabulary|runVocabularyRequest/)
 })
 
 test('touch selection uses one measured reserved-space bar and keeps desktop floating behavior', () => {
@@ -116,6 +146,11 @@ test('touch selection uses one measured reserved-space bar and keeps desktop flo
   assert.match(css, /\.mobile-selection-bar\s*\{[^}]*position:\s*fixed[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto 44px[^}]*env\(safe-area-inset-bottom\)/s)
   assert.match(css, /\.mobile-selection-explain, \.mobile-selection-dismiss\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/s)
   assert.match(css, /\.reader-screen\.selection-bar-open \.save-state\s*\{[^}]*var\(--selection-bar-space/s)
+  assert.match(css, /\.reading-place-cue\s*\{[^}]*animation:\s*reading-place-cue 1\.8s ease-out forwards/s)
+  assert.match(css, /\.paragraph-wrap p\[tabindex="-1"\]:focus\s*\{[^}]*outline:\s*none/s)
+  assert.match(css, /@keyframes reading-place-cue[\s\S]*var\(--reader-cue\)/)
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[^{]*\{[\s\S]*\.reading-place-cue\s*\{[^}]*animation:\s*none/s)
+  assert.match(css, /\.theme-dark\s*\{[^}]*--reader-cue:/s)
 })
 
 test('panel has separate non-modal card and modal sheet accessibility', () => {
