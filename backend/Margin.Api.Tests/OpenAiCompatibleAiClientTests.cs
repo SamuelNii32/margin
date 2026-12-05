@@ -12,6 +12,7 @@ namespace Margin.Api.Tests;
 public sealed class OpenAiCompatibleAiClientTests
 {
     [Theory]
+    [InlineData("chapter_review_assessment", 1350, "chapter_review_assessment")]
     [InlineData("chapter_review_assessment_batch", 4000, "chapter_review_assessment_batch")]
     [InlineData("chapter_review_feedback_explanation", 900, "chapter_review_feedback_explanation")]
     public async Task Chapter_review_batch_and_explanation_use_scoped_budgets_and_strict_schemas(string operation, int tokens, string schemaName)
@@ -112,6 +113,8 @@ public sealed class OpenAiCompatibleAiClientTests
         var generationPrompt = review.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
         Assert.Contains("every question to one concise sentence", generationPrompt);
         Assert.Contains("answer guide to at most three concise sentences", generationPrompt);
+        var assessmentPrompt = assessment.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+        Assert.Contains("Cite only supplied paragraph IDs", assessmentPrompt);
 
         var schema = review.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
@@ -125,6 +128,10 @@ public sealed class OpenAiCompatibleAiClientTests
         Assert.False(question.GetProperty("additionalProperties").GetBoolean());
         Assert.Equal(new[] { "prompt", "answerGuide", "sourceParagraphIds" }, question.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal(1, question.GetProperty("properties").GetProperty("sourceParagraphIds").GetProperty("minItems").GetInt32());
+        var assessmentSchema = assessment.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
+        Assert.Equal(new[] { "understandingStatus", "understandingFeedback", "grammarFeedback", "spellingCorrections", "unclearWordingSuggestions", "sourceParagraphIds" },
+            assessmentSchema.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal(1, assessmentSchema.GetProperty("properties").GetProperty("sourceParagraphIds").GetProperty("minItems").GetInt32());
         Assert.All(logger.Messages, message => Assert.DoesNotContain("model= gpt-6-luna", message, StringComparison.Ordinal));
     }
 

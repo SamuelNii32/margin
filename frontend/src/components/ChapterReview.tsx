@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { continueChapterReview, explainReviewQuestionFeedback, explainReviewSummaryFeedback, retryChapterReview, retryChapterReviewBatchSave, retryChapterReviewSave, saveReviewQuestionDraft, saveReviewSummaryDraft, startChapterReview, submitChapterReviewBatch } from '../api'
 import { loadChapterReviewDrafts, saveChapterReviewDrafts, type ChapterReviewRevisionDraft } from '../chapterReviewDrafts'
+import { resolveChapterReviewInteraction } from '../chapterReviewFlow'
 import { ChapterReviewSubmissionIds } from '../chapterReviewSubmission'
 import type { BookDetail, Chapter, ChapterReview as Review } from '../types'
 import { CompletedChapterReview } from './CompletedChapterReview'
@@ -13,7 +14,6 @@ export function ChapterReview({ book, chapter, accountId, onBack, onContents, on
   const [index, setIndex] = useState(0)
   const [resultIndex, setResultIndex] = useState(0)
   const [text, setText] = useState('')
-  const [results, setResults] = useState(false)
   const [revisionDrafts, setRevisionDrafts] = useState<Record<string, ChapterReviewRevisionDraft>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -55,9 +55,10 @@ export function ChapterReview({ book, chapter, accountId, onBack, onContents, on
     let active = true; setBusy(true)
     void startChapterReview(book.id, chapter.id, crypto.randomUUID()).then(value => {
       if (!active) return
-      let restored = value.questions.findIndex(item => !item.feedback); if (restored < 0) restored = value.questions.length
-      try { const stored = Number(sessionStorage.getItem(positionKey)); if (Number.isInteger(stored) && stored >= 0 && stored <= value.questions.length + 1) restored = stored } catch { /* optional */ }
-      select(value, restored); restoreRevisionDrafts(value); setResults(value.status === 'completed' || value.status === 'needsrevisit')
+      let stored: number | undefined
+      try { const candidate = Number(sessionStorage.getItem(positionKey)); if (Number.isInteger(candidate)) stored = candidate } catch { /* optional */ }
+      const interaction = resolveChapterReviewInteraction(value, stored)
+      select(value, interaction.draftIndex); restoreRevisionDrafts(value)
     }).catch(reason => { if (active) { setTooLarge(reason instanceof Error && 'code' in reason && (reason as { code?: string }).code === 'review_section_too_large'); setError(reason instanceof Error ? reason.message : 'Could not prepare this review.') } }).finally(() => active && setBusy(false))
     return () => { active = false }
   }, [accountId, book.id, chapter.id])
@@ -135,7 +136,7 @@ export function ChapterReview({ book, chapter, accountId, onBack, onContents, on
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save the prepared revision feedback.') }
     finally { setBusy(false) }
   }
-  if ((results || review.status === 'completed') && allFeedback) {
+  if (resolveChapterReviewInteraction(review).mode === 'results' && allFeedback) {
     const currentKey = itemKey(review, resultIndex); const currentDraft = revisionDrafts[currentKey]
     return <>{error && <p className="inline-error" role="alert">{error}</p>}<CompletedChapterReview chapter={chapter} review={review} currentIndex={resultIndex}
       editing={Boolean(currentDraft)} draftText={currentDraft?.text ?? submittedAt(review, resultIndex)} changedCount={changedRevisionEntries.length} busy={busy}
@@ -161,13 +162,13 @@ export function ChapterReview({ book, chapter, accountId, onBack, onContents, on
     const responses = [...review.questions.map(item => ({ kind: 'question' as const, questionId: item.id, text: item.draft ?? item.submittedText ?? '', submissionId: ids.current.get(`question:${item.id}`, item.draft ?? item.submittedText ?? ''), baseRevision: item.revision })), { kind: 'summary' as const, questionId: null, text: review.summary.draft ?? review.summary.submittedText ?? '', submissionId: ids.current.get(`summary:${review.id}`, review.summary.draft ?? review.summary.submittedText ?? ''), baseRevision: review.summary.revision }]
     if (responses.some(item => !item.text.trim())) { setMessage('Complete every response, or enter “I don’t know” when you are unsure.'); return }
     submitting.current = true; setBusy(true); setError('')
-    try { const value = await submitChapterReviewBatch(book.id, chapter.id, review.id, ids.current.get(`batch:${review.id}`, responses.map(x => x.text).join('\n')), responses); setReview(value); setResults(true); setResultIndex(0) }
+    try { const value = await submitChapterReviewBatch(book.id, chapter.id, review.id, ids.current.get(`batch:${review.id}`, responses.map(x => x.text).join('\n')), responses); setReview(value); setResultIndex(0) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not review these responses. Your drafts remain saved.') }
     finally { submitting.current = false; setBusy(false) }
   }
 
   return <main className="review-page">{navigation}<header className="review-header"><p className="eyebrow">{chapter.title}</p><h1>Review this section</h1></header>{error && <p className="inline-error" role="alert">{error}</p>}
     {index <= summaryIndex && <section className="review-card"><p className="review-progress">{question ? `Question ${index + 1} of ${summaryIndex}` : 'Summary'}</p><h2>{question?.prompt ?? review.summary.prompt}</h2><textarea aria-label="Your response" value={text} onChange={event => { setText(event.target.value); setMessage('') }} onBlur={() => void save()} rows={8} maxLength={6000} />{message && <p className="review-input-help">{message}</p>}<div className="practice-actions"><button className="text-button" onClick={onBack}>Exit review</button><button className="primary" disabled={busy || !text.trim()} onClick={() => void advance()}>{busy ? 'Saving…' : summary ? 'Review answers' : 'Next question'}</button></div></section>}
-    {index === overviewIndex && <section className="review-card"><p className="review-progress">Answer overview</p><h2>Review your responses</h2><p>Margin will review understanding and writing separately.</p><div className="review-overview">{review.questions.map((item, i) => <div key={item.id}><strong>Question {i + 1}</strong><p>{item.draft ?? item.submittedText}</p><button className="text-button" onClick={() => select(review, i)}>Edit</button></div>)}<div><strong>Summary</strong><p>{review.summary.draft ?? review.summary.submittedText}</p><button className="text-button" onClick={() => select(review, summaryIndex)}>Edit</button></div></div>{review.batchFailure && <p className="inline-error" role="alert">{review.batchFailure}</p>}{review.batchFailureCode === 'review_batch_outcome_unknown' && <p className="review-input-help">Retry review is explicit and may make a new AI request after the current attempt expires.</p>}{message && <p>{message}</p>}<div className="practice-actions"><button className="text-button" onClick={onBack}>Exit review</button>{review.batchFailureCode === 'review_batch_save_failed' && review.batchRecoveryToken ? <button className="primary" disabled={busy} onClick={() => { setBusy(true); void retryChapterReviewBatchSave(book.id, chapter.id, review.id, review.batchRecoveryToken!).then(value => { setReview(value); setResults(true) }).catch(reason => setError(reason.message)).finally(() => setBusy(false)) }}>{busy ? 'Saving…' : 'Retry saving'}</button> : <button className="primary" disabled={busy} onClick={() => void submitAll()}>{busy ? 'Reviewing your responses…' : review.batchFailureCode === 'review_batch_outcome_unknown' ? 'Retry review' : 'Submit for review'}</button>}</div></section>}
+    {index === overviewIndex && <section className="review-card"><p className="review-progress">Answer overview</p><h2>Review your responses</h2><p>Margin will review understanding and writing separately.</p><div className="review-overview">{review.questions.map((item, i) => <div key={item.id}><strong>Question {i + 1}</strong><p>{item.draft ?? item.submittedText}</p><button className="text-button" onClick={() => select(review, i)}>Edit</button></div>)}<div><strong>Summary</strong><p>{review.summary.draft ?? review.summary.submittedText}</p><button className="text-button" onClick={() => select(review, summaryIndex)}>Edit</button></div></div>{review.batchFailure && <p className="inline-error" role="alert">{review.batchFailure}</p>}{review.batchFailureCode === 'review_batch_outcome_unknown' && <p className="review-input-help">Retry review is explicit and may make a new AI request after the current attempt expires.</p>}{message && <p>{message}</p>}<div className="practice-actions"><button className="text-button" onClick={onBack}>Exit review</button>{review.batchFailureCode === 'review_batch_save_failed' && review.batchRecoveryToken ? <button className="primary" disabled={busy} onClick={() => { setBusy(true); void retryChapterReviewBatchSave(book.id, chapter.id, review.id, review.batchRecoveryToken!).then(value => setReview(value)).catch(reason => setError(reason.message)).finally(() => setBusy(false)) }}>{busy ? 'Saving…' : 'Retry saving'}</button> : <button className="primary" disabled={busy} onClick={() => void submitAll()}>{busy ? 'Reviewing your responses…' : review.batchFailureCode === 'review_batch_outcome_unknown' ? 'Retry review' : 'Submit for review'}</button>}</div></section>}
   </main>
 }

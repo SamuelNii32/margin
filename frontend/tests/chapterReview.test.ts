@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ChapterReviewSubmissionIds } from '../src/chapterReviewSubmission.ts'
 import { chapterReviewDraftKey, loadChapterReviewDrafts, saveChapterReviewDrafts } from '../src/chapterReviewDrafts.ts'
+import { resolveChapterReviewInteraction } from '../src/chapterReviewFlow.ts'
+import type { ChapterReview } from '../src/types.ts'
 
 const component = readFileSync(new URL('../src/components/ChapterReview.tsx', import.meta.url), 'utf8')
 const completed = readFileSync(new URL('../src/components/CompletedChapterReview.tsx', import.meta.url), 'utf8')
@@ -10,6 +12,33 @@ const feedback = readFileSync(new URL('../src/components/ChapterReviewFeedback.t
 const reader = readFileSync(new URL('../src/components/Reader.tsx', import.meta.url), 'utf8')
 const service = readFileSync(new URL('../../backend/Margin.Api/ChapterReviews/ChapterReviewService.cs', import.meta.url), 'utf8')
 const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+
+const savedFeedback = {
+  status: 'understood' as const, understandingFeedback: 'Saved feedback',
+  writing: { spelling: [], grammar: 'Clear.', unclearWording: [], isStructured: true },
+  sourcePages: [1], explanation: null,
+}
+const reviewState = (feedbackCount: number, summaryFeedback: boolean, status: ChapterReview['status'] = 'inprogress'): ChapterReview => ({
+  id: 'review', bookId: 'book', chapterId: 'chapter', sectionTitle: 'Section', status, generationStatus: 'ready',
+  generationFailureCode: null, generationFailure: null, generationRecoveryToken: null,
+  batchFailureCode: null, batchFailure: null, batchRecoveryToken: null,
+  questions: [0, 1, 2].map(index => ({ id: `q${index}`, order: index, prompt: `Question ${index + 1}`,
+    draft: index < feedbackCount ? null : `Draft ${index + 1}`, submittedText: index < feedbackCount ? `Saved ${index + 1}` : null,
+    revision: index < feedbackCount ? 0 : null, feedback: index < feedbackCount ? savedFeedback : null })),
+  summary: { prompt: 'Summary', draft: summaryFeedback ? null : 'Summary draft', submittedText: summaryFeedback ? 'Saved summary' : null,
+    revision: summaryFeedback ? 0 : null, feedback: summaryFeedback ? savedFeedback : null },
+  canContinueAnyway: false, updatedAt: '2026-12-05T00:00:00Z',
+})
+
+test('new unfinished partial legacy and completed reviews choose one explicit interaction flow', () => {
+  assert.deepEqual(resolveChapterReviewInteraction(reviewState(0, false)), { mode: 'drafting', draftIndex: 0 })
+  assert.deepEqual(resolveChapterReviewInteraction(reviewState(0, false), 2), { mode: 'drafting', draftIndex: 2 })
+  assert.deepEqual(resolveChapterReviewInteraction(reviewState(1, false), 0), { mode: 'drafting', draftIndex: 1 })
+  assert.deepEqual(resolveChapterReviewInteraction(reviewState(1, false), 4), { mode: 'drafting', draftIndex: 4 })
+  assert.deepEqual(resolveChapterReviewInteraction(reviewState(3, true, 'completed')), { mode: 'results', draftIndex: 0 })
+  assert.deepEqual(resolveChapterReviewInteraction(reviewState(3, true, 'needsrevisit')), { mode: 'results', draftIndex: 0 })
+  assert.deepEqual(resolveChapterReviewInteraction(reviewState(3, true, 'inprogress')), { mode: 'drafting', draftIndex: 3 })
+})
 
 test('chapter review drafts three questions and summary before one explicit batch submission', () => {
   assert.match(component, /Question \$\{index \+ 1\} of \$\{summaryIndex\}/)
@@ -19,6 +48,7 @@ test('chapter review drafts three questions and summary before one explicit batc
   assert.match(component, /saveReviewQuestionDraft/)
   assert.match(component, /saveReviewSummaryDraft/)
   assert.match(component, /const value = await save\(\); select\(value, index \+ 1\)/)
+  assert.doesNotMatch(component, /submitReviewQuestion|submitReviewSummary/)
 })
 
 test('reader review invitation remains limited to learning sections', () => {
@@ -31,7 +61,8 @@ test('generation and batch results stay strictly grounded and matched', () => {
   assert.match(service, /output\.Questions\.Count != 3/)
   assert.match(service, /Use every supplied paragraph as source coverage/)
   assert.match(service, /Review feedback did not match every submitted response/)
-  assert.match(service, /writing corrections that do not match the submitted response/)
+  assert.match(service, /spelling_original_not_in_answer/)
+  assert.match(service, /unknown_source_paragraph_id/)
 })
 
 test('oversized review responses offer section splitting only for the specific error', () => {
@@ -65,8 +96,8 @@ test('completed results paginate questions and summary with direct keyboard-acce
 })
 
 test('reopened completed and needs-revisit work uses saved results and batched changed revisions', () => {
-  assert.match(component, /setResults\(value\.status === 'completed' \|\| value\.status === 'needsrevisit'\)/)
-  assert.match(component, /\(results \|\| review\.status === 'completed'\) && allFeedback/)
+  assert.match(component, /resolveChapterReviewInteraction\(value, stored\)/)
+  assert.match(component, /resolveChapterReviewInteraction\(review\)\.mode === 'results'/)
   assert.match(component, /onBeginRevision=\{beginRevision\}/)
   assert.match(component, /changedRevisionEntries/)
   assert.match(component, /baseRevision: draft\.baseRevision/)

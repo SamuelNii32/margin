@@ -400,12 +400,13 @@ public sealed class ChapterReviewServiceTests : IDisposable
         await using var db = new MarginDbContext(options);
         var resumed = new ChapterReviewService(db, malformedAi, TimeProvider.System);
 
-        await Assert.ThrowsAsync<InvalidDataException>(() => resumed.SubmitBatchAsync(owner, bookId, reviewId,
+        var rejected = await Assert.ThrowsAsync<ReviewAssessmentValidationException>(() => resumed.SubmitBatchAsync(owner, bookId, reviewId,
             new(Guid.NewGuid(), [new("question", questionId, "A valid changed response about practice and progress.", Guid.NewGuid(), 0)]),
             TestContext.Current.CancellationToken));
         var reopened = await resumed.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, malformedAi.BatchCalls);
+        Assert.Equal("spelling_original_not_in_answer", rejected.Reason);
         Assert.Equal(original, reopened!.Questions[0].SubmittedText);
         Assert.Equal(0, reopened.Questions[0].Revision);
     }

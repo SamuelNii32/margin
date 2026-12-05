@@ -50,28 +50,30 @@ public static class ChapterReviewEndpoints
     private static async Task<IResult> DraftQuestion(Guid bookId, Guid chapterId, Guid reviewId, Guid questionId, SaveReviewDraftRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
         => ToResult(await service.SaveQuestionDraftAsync(user.UserId, bookId, reviewId, questionId, request.Text, ct));
 
-    private static async Task<IResult> SubmitQuestion(Guid bookId, Guid chapterId, Guid reviewId, Guid questionId, SubmitReviewAnswerRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    private static async Task<IResult> SubmitQuestion(Guid bookId, Guid chapterId, Guid reviewId, Guid questionId, SubmitReviewAnswerRequest request, ChapterReviewService service, ICurrentUser user, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         try { return ToResult(await service.SubmitQuestionAsync(user.UserId, bookId, reviewId, questionId, request, ct)); }
         catch (ArgumentException ex) { return Results.BadRequest(new { code = "review_answer_required", error = ex.Message }); }
+        catch (Exception ex) when (ex is ReviewAssessmentValidationException or InvalidDataException or System.Text.Json.JsonException) { return InvalidAssessmentOutput(ex, loggerFactory, "question"); }
         catch (AiProviderException ex) { return AiFailure(ex); }
     }
 
     private static async Task<IResult> DraftSummary(Guid bookId, Guid chapterId, Guid reviewId, SaveReviewDraftRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
         => ToResult(await service.SaveSummaryDraftAsync(user.UserId, bookId, reviewId, request.Text, ct));
 
-    private static async Task<IResult> SubmitSummary(Guid bookId, Guid chapterId, Guid reviewId, SubmitReviewAnswerRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    private static async Task<IResult> SubmitSummary(Guid bookId, Guid chapterId, Guid reviewId, SubmitReviewAnswerRequest request, ChapterReviewService service, ICurrentUser user, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         try { return ToResult(await service.SubmitSummaryAsync(user.UserId, bookId, reviewId, request, ct)); }
         catch (ArgumentException ex) { return Results.BadRequest(new { code = "review_answer_required", error = ex.Message }); }
+        catch (Exception ex) when (ex is ReviewAssessmentValidationException or InvalidDataException or System.Text.Json.JsonException) { return InvalidAssessmentOutput(ex, loggerFactory, "summary"); }
         catch (AiProviderException ex) { return AiFailure(ex); }
     }
 
-    private static async Task<IResult> SubmitBatch(Guid bookId, Guid chapterId, Guid reviewId, SubmitReviewBatchRequest request, ChapterReviewService service, ICurrentUser user, CancellationToken ct)
+    private static async Task<IResult> SubmitBatch(Guid bookId, Guid chapterId, Guid reviewId, SubmitReviewBatchRequest request, ChapterReviewService service, ICurrentUser user, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         try { return ToResult(await service.SubmitBatchAsync(user.UserId, bookId, reviewId, request, ct)); }
         catch (ArgumentException ex) { return Results.BadRequest(new { code = "review_answer_required", error = ex.Message }); }
-        catch (InvalidDataException ex) { return Results.Json(new { code = "review_invalid_output", error = ex.Message }, statusCode: 503); }
+        catch (Exception ex) when (ex is ReviewAssessmentValidationException or InvalidDataException or System.Text.Json.JsonException) { return InvalidAssessmentOutput(ex, loggerFactory, "batch"); }
         catch (AiProviderException ex) { return AiFailure(ex); }
     }
 
@@ -88,6 +90,24 @@ public static class ChapterReviewEndpoints
         => ToResult(await service.ContinueAnywayAsync(user.UserId, bookId, reviewId, ct));
 
     private static IResult ToResult<T>(T? value) where T : class => value is null ? Results.NotFound() : Results.Ok(value);
+    private static IResult InvalidAssessmentOutput(Exception exception, ILoggerFactory loggerFactory, string itemKind)
+    {
+        var validationReason = exception switch
+        {
+            ReviewAssessmentValidationException validation => validation.Reason,
+            System.Text.Json.JsonException => "invalid_json",
+            _ => "invalid_assessment_output"
+        };
+        loggerFactory.CreateLogger("Margin.Api.ChapterReviews.Endpoints").LogWarning(
+            "Chapter review assessment output was rejected itemKind={ItemKind} validationReason={ValidationReason} exceptionType={ExceptionType}",
+            itemKind, validationReason, exception.GetType().Name);
+        return Results.Json(new
+        {
+            code = "review_invalid_output",
+            validationReason,
+            error = "The review provider returned feedback Margin could not validate. Your saved writing and any existing feedback are unchanged; retry only when you choose to."
+        }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
     private static IResult AiFailure(AiProviderException exception) => Results.Json(
         new { code = exception.Code, error = exception.Message },
         statusCode: exception.Code == "ai_daily_cap_reached" ? StatusCodes.Status429TooManyRequests : StatusCodes.Status503ServiceUnavailable);

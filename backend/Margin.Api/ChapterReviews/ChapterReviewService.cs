@@ -39,6 +39,11 @@ public sealed class ChapterReviewTooLargeException : Exception
     public ChapterReviewTooLargeException() : base("This section is too large for one review request. Split it into smaller reading sections to review it without losing source coverage.") { }
 }
 
+public sealed class ReviewAssessmentValidationException(string reason) : Exception("Review feedback returned invalid content.")
+{
+    public string Reason { get; } = reason;
+}
+
 public sealed class ChapterReviewService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -194,7 +199,7 @@ public sealed class ChapterReviewService
         var inputHash = InputHash(request.Text);
         if (question.Answers.Any(x => x.Response == request.Text)) return await GetAsync(ownerId, bookId, reviewId, ct);
         var now = clock.GetUtcNow();
-        var reserved = await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"ChapterReviewQuestions\" SET \"AssessmentAttemptId\" = {request.SubmissionId}, \"AssessmentInputHash\" = {inputHash}, \"AssessmentLeaseExpiresAt\" = {now.AddMinutes(3)} WHERE \"Id\" = {questionId} AND (\"AssessmentAttemptId\" IS NULL OR \"AssessmentLeaseExpiresAt\" IS NULL OR \"AssessmentLeaseExpiresAt\" < {now}) AND (\"LastAssessedInputHash\" IS NULL OR \"LastAssessedInputHash\" <> {inputHash})", ct);
+        var reserved = await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"ChapterReviewQuestions\" SET \"DraftAnswer\" = {request.Text}, \"AssessmentAttemptId\" = {request.SubmissionId}, \"AssessmentInputHash\" = {inputHash}, \"AssessmentLeaseExpiresAt\" = {now.AddMinutes(3)} WHERE \"Id\" = {questionId} AND (\"AssessmentAttemptId\" IS NULL OR \"AssessmentLeaseExpiresAt\" IS NULL OR \"AssessmentLeaseExpiresAt\" < {now}) AND (\"LastAssessedInputHash\" IS NULL OR \"LastAssessedInputHash\" <> {inputHash})", ct);
         if (reserved == 0) return await GetAsync(ownerId, bookId, reviewId, ct);
         db.ChangeTracker.Clear();
         review = await Query().SingleOrDefaultAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId, ct);
@@ -206,7 +211,7 @@ public sealed class ChapterReviewService
         try
         {
             var assessment = NormalizeAssessment(ParseAssessment(await ai.CompleteStructuredAsync("chapter_review_assessment",
-                new ChapterReviewAssessmentInput("question", question.Prompt, source, request.Text, question.AnswerGuide, questionSourceIds.ToArray()), ct), paragraphs.Select(x => x.Id).ToHashSet()), request.Text, question.Prompt, question.AnswerGuide);
+                new ChapterReviewAssessmentInput("question", question.Prompt, source, request.Text, question.AnswerGuide, questionSourceIds.ToArray()), ct), questionSourceIds), request.Text, question.Prompt, question.AnswerGuide);
             if (question.AssessmentAttemptId != request.SubmissionId) return await GetAsync(ownerId, bookId, reviewId, ct);
             var answer = new ChapterReviewAnswer { Id = request.SubmissionId, QuestionId = question.Id, Revision = question.Answers.Count == 0 ? 0 : question.Answers.Max(x => x.Revision) + 1,
                 Response = request.Text, UnderstandingStatus = ToAnswerStatus(assessment.UnderstandingStatus),
@@ -234,7 +239,7 @@ public sealed class ChapterReviewService
         var inputHash = InputHash(request.Text);
         if (review.SummaryAttempts.Any(x => x.Response == request.Text)) return await GetAsync(ownerId, bookId, reviewId, ct);
         var now = clock.GetUtcNow();
-        var reserved = await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"ChapterReviews\" SET \"SummaryAssessmentAttemptId\" = {request.SubmissionId}, \"SummaryAssessmentInputHash\" = {inputHash}, \"SummaryAssessmentLeaseExpiresAt\" = {now.AddMinutes(3)} WHERE \"Id\" = {reviewId} AND (\"SummaryAssessmentAttemptId\" IS NULL OR \"SummaryAssessmentLeaseExpiresAt\" IS NULL OR \"SummaryAssessmentLeaseExpiresAt\" < {now}) AND (\"LastSummaryAssessedInputHash\" IS NULL OR \"LastSummaryAssessedInputHash\" <> {inputHash})", ct);
+        var reserved = await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"ChapterReviews\" SET \"SummaryDraft\" = {request.Text}, \"SummaryAssessmentAttemptId\" = {request.SubmissionId}, \"SummaryAssessmentInputHash\" = {inputHash}, \"SummaryAssessmentLeaseExpiresAt\" = {now.AddMinutes(3)} WHERE \"Id\" = {reviewId} AND (\"SummaryAssessmentAttemptId\" IS NULL OR \"SummaryAssessmentLeaseExpiresAt\" IS NULL OR \"SummaryAssessmentLeaseExpiresAt\" < {now}) AND (\"LastSummaryAssessedInputHash\" IS NULL OR \"LastSummaryAssessedInputHash\" <> {inputHash})", ct);
         if (reserved == 0) return await GetAsync(ownerId, bookId, reviewId, ct);
         db.ChangeTracker.Clear();
         review = await Query().SingleOrDefaultAsync(x => x.Id == reviewId && x.OwnerId == ownerId && x.BookId == bookId, ct);
@@ -358,7 +363,7 @@ public sealed class ChapterReviewService
             db.ChangeTracker.Clear();
             return await GetAsync(ownerId, bookId, reviewId, ct);
         }
-        catch (Exception exception) when (exception is AiProviderException or InvalidDataException or JsonException)
+        catch (Exception exception) when (exception is AiProviderException or ReviewAssessmentValidationException or InvalidDataException or JsonException)
         {
             await db.ChapterReviews.Where(x => x.Id == reviewId && x.BatchAssessmentAttemptId == request.RequestId)
                 .ExecuteUpdateAsync(x => x.SetProperty(y => y.BatchAssessmentAttemptId, (Guid?)null).SetProperty(y => y.BatchAssessmentInputHash, (string?)null)
@@ -745,11 +750,22 @@ public sealed class ChapterReviewService
     }
     private static ChapterReviewAssessmentOutput ParseAssessment(string raw, HashSet<Guid> allowed)
     {
-        var output = JsonSerializer.Deserialize<ChapterReviewAssessmentOutput>(raw, JsonOptions) ?? throw new InvalidDataException("Review feedback returned no content.");
-        if (output.UnderstandingStatus is not ("understood" or "partially_understood" or "needs_revision")
-            || string.IsNullOrWhiteSpace(output.UnderstandingFeedback) || string.IsNullOrWhiteSpace(output.GrammarFeedback)
-            || output.SpellingCorrections is null || output.UnclearWordingSuggestions is null || output.SourceParagraphIds is null
-            || output.SourceParagraphIds.Any(id => !allowed.Contains(id))) throw new InvalidDataException("Review feedback returned invalid content.");
+        var output = JsonSerializer.Deserialize<ChapterReviewAssessmentOutput>(raw, JsonOptions)
+            ?? throw new ReviewAssessmentValidationException("missing_content");
+        if (output.UnderstandingStatus is not ("understood" or "partially_understood" or "needs_revision"))
+            throw new ReviewAssessmentValidationException("invalid_understanding_status");
+        if (string.IsNullOrWhiteSpace(output.UnderstandingFeedback))
+            throw new ReviewAssessmentValidationException("missing_understanding_feedback");
+        if (string.IsNullOrWhiteSpace(output.GrammarFeedback))
+            throw new ReviewAssessmentValidationException("missing_grammar_feedback");
+        if (output.SpellingCorrections is null)
+            throw new ReviewAssessmentValidationException("missing_spelling_corrections");
+        if (output.UnclearWordingSuggestions is null)
+            throw new ReviewAssessmentValidationException("missing_unclear_wording_suggestions");
+        if (output.SourceParagraphIds is null || output.SourceParagraphIds.Count == 0)
+            throw new ReviewAssessmentValidationException("missing_source_paragraph_ids");
+        if (output.SourceParagraphIds.Any(id => !allowed.Contains(id)))
+            throw new ReviewAssessmentValidationException("unknown_source_paragraph_id");
         return output;
     }
     private static ChapterReviewAnswerStatus ToAnswerStatus(string status) => status switch
@@ -790,12 +806,20 @@ public sealed class ChapterReviewService
     }
     private static void ValidateWritingCorrections(ChapterReviewAssessmentOutput assessment, string answer)
     {
-        if (assessment.SpellingCorrections.Count > 12 || assessment.UnclearWordingSuggestions.Count > 8
-            || assessment.SpellingCorrections.Any(x => string.IsNullOrWhiteSpace(x.Original) || string.IsNullOrWhiteSpace(x.Correction)
-                || x.Original.Length > 120 || x.Correction.Length > 120 || !answer.Contains(x.Original, StringComparison.OrdinalIgnoreCase))
-            || assessment.UnclearWordingSuggestions.Any(x => string.IsNullOrWhiteSpace(x.Original) || string.IsNullOrWhiteSpace(x.Suggestion)
-                || x.Original.Length > 300 || x.Suggestion.Length > 500 || !answer.Contains(x.Original, StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidDataException("Review feedback returned writing corrections that do not match the submitted response.");
+        if (assessment.SpellingCorrections.Count > 12)
+            throw new ReviewAssessmentValidationException("too_many_spelling_corrections");
+        if (assessment.UnclearWordingSuggestions.Count > 8)
+            throw new ReviewAssessmentValidationException("too_many_unclear_wording_suggestions");
+        if (assessment.SpellingCorrections.Any(x => string.IsNullOrWhiteSpace(x.Original) || string.IsNullOrWhiteSpace(x.Correction)
+            || x.Original.Length > 120 || x.Correction.Length > 120))
+            throw new ReviewAssessmentValidationException("invalid_spelling_correction");
+        if (assessment.SpellingCorrections.Any(x => !answer.Contains(x.Original, StringComparison.OrdinalIgnoreCase)))
+            throw new ReviewAssessmentValidationException("spelling_original_not_in_answer");
+        if (assessment.UnclearWordingSuggestions.Any(x => string.IsNullOrWhiteSpace(x.Original) || string.IsNullOrWhiteSpace(x.Suggestion)
+            || x.Original.Length > 300 || x.Suggestion.Length > 500))
+            throw new ReviewAssessmentValidationException("invalid_unclear_wording_suggestion");
+        if (assessment.UnclearWordingSuggestions.Any(x => !answer.Contains(x.Original, StringComparison.OrdinalIgnoreCase)))
+            throw new ReviewAssessmentValidationException("unclear_wording_original_not_in_answer");
     }
     private static string SerializeWritingCorrections(ChapterReviewAssessmentOutput assessment) =>
         JsonSerializer.Serialize(new ReviewWritingCorrections(assessment.SpellingCorrections, assessment.UnclearWordingSuggestions), JsonOptions);
