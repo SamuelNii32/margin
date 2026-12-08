@@ -412,6 +412,84 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Batch_revision_accepts_only_an_exact_verbatim_unclear_wording_quote_and_deduplicates_the_saved_submission()
+    {
+        var initialAi = new DeterministicTestAiClient();
+        Guid reviewId; Guid questionId;
+        await using (var setup = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(setup, initialAi, TimeProvider.System);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+            reviewId = review!.Id; questionId = review.Questions[0].Id;
+        }
+        var ai = new WordingQuoteAiClient("exact");
+        await using var db = new MarginDbContext(options);
+        var serviceUnderTest = new ChapterReviewService(db, ai, TimeProvider.System);
+        const string revisedText = "I describe this as “Deliberate Practice” — a repeatable path to progress.";
+        var request = new SubmitReviewBatchRequest(Guid.NewGuid(),
+            [new("question", questionId, revisedText, Guid.NewGuid(), 0)]);
+
+        var revised = await serviceUnderTest.SubmitBatchAsync(owner, bookId, reviewId, request, TestContext.Current.CancellationToken);
+        var duplicate = await serviceUnderTest.SubmitBatchAsync(owner, bookId, reviewId, request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, ai.BatchCalls);
+        Assert.Equal(1, revised!.Questions[0].Revision);
+        Assert.Equal("“Deliberate Practice” —", revised.Questions[0].Feedback!.Writing.UnclearWording.Single().Original);
+        Assert.Equal(revised.UpdatedAt, duplicate!.UpdatedAt);
+    }
+
+    [Theory]
+    [InlineData("normalized")]
+    [InlineData("swapped")]
+    public async Task Batch_revision_rejects_non_verbatim_or_cross_item_unclear_wording_without_losing_drafts_or_feedback(string mode)
+    {
+        var initialAi = new DeterministicTestAiClient();
+        Guid reviewId; Guid firstId; Guid secondId; string firstSaved; string secondSaved; string firstFeedback; string secondFeedback;
+        await using (var setup = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(setup, initialAi, TimeProvider.System);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+            reviewId = review!.Id; firstId = review.Questions[0].Id; secondId = review.Questions[1].Id;
+            firstSaved = review.Questions[0].SubmittedText!; secondSaved = review.Questions[1].SubmittedText!;
+            firstFeedback = review.Questions[0].Feedback!.UnderstandingFeedback;
+            secondFeedback = review.Questions[1].Feedback!.UnderstandingFeedback;
+        }
+        var ai = new WordingQuoteAiClient(mode);
+        await using var db = new MarginDbContext(options);
+        var serviceUnderTest = new ChapterReviewService(db, ai, TimeProvider.System);
+        const string firstRevision = "I describe this as “Deliberate Practice” — a repeatable path to progress.";
+        const string secondRevision = "A separate answer uses the phrase patient reflection to explain progress.";
+        await serviceUnderTest.SaveQuestionDraftAsync(owner, bookId, reviewId, firstId, firstRevision, TestContext.Current.CancellationToken);
+        await serviceUnderTest.SaveQuestionDraftAsync(owner, bookId, reviewId, secondId, secondRevision, TestContext.Current.CancellationToken);
+        var request = new SubmitReviewBatchRequest(Guid.NewGuid(),
+        [
+            new("question", firstId, firstRevision, Guid.NewGuid(), 0),
+            new("question", secondId, secondRevision, Guid.NewGuid(), 0)
+        ]);
+
+        var rejected = await Assert.ThrowsAsync<ReviewAssessmentValidationException>(() => serviceUnderTest.SubmitBatchAsync(
+            owner, bookId, reviewId, request, TestContext.Current.CancellationToken));
+        var reopened = await serviceUnderTest.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
+
+        Assert.Equal("unclear_wording_original_not_in_answer", rejected.Reason);
+        Assert.Equal(1, ai.BatchCalls);
+        Assert.Equal(firstSaved, reopened!.Questions[0].SubmittedText);
+        Assert.Equal(secondSaved, reopened.Questions[1].SubmittedText);
+        Assert.Equal(firstFeedback, reopened.Questions[0].Feedback!.UnderstandingFeedback);
+        Assert.Equal(secondFeedback, reopened.Questions[1].Feedback!.UnderstandingFeedback);
+        Assert.Equal(firstRevision, reopened.Questions[0].Draft);
+        Assert.Equal(secondRevision, reopened.Questions[1].Draft);
+        Assert.Equal(0, reopened.Questions[0].Revision);
+        Assert.Equal(0, reopened.Questions[1].Revision);
+        var saved = await db.ChapterReviews.AsNoTracking().SingleAsync(x => x.Id == reviewId, TestContext.Current.CancellationToken);
+        Assert.Null(saved.BatchAssessmentAttemptId);
+        Assert.Null(saved.BatchAssessmentInputHash);
+        Assert.Null(saved.BatchAssessmentLeaseExpiresAt);
+    }
+
+    [Fact]
     public async Task Revision_batch_save_failure_preserves_old_feedback_and_recovers_without_another_call()
     {
         var protection = new EphemeralDataProtectionProvider();
@@ -1057,6 +1135,35 @@ public sealed class ChapterReviewServiceTests : IDisposable
                 .Select(x => JsonSerializer.Deserialize<Dictionary<string, object?>>(x.GetRawText())!).ToArray();
             results[0]["spellingCorrections"] = new[] { new { original = "not in the submitted answer", correction = "replacement" } };
             return JsonSerializer.Serialize(new { results });
+        }
+    }
+
+    private sealed class WordingQuoteAiClient(string mode) : IAiClient
+    {
+        private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+        private readonly DeterministicTestAiClient inner = new();
+        public int BatchCalls { get; private set; }
+        public bool IsConfigured => true; public string ProviderLabel => "test"; public string Model => "test";
+        public async Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            var raw = await inner.CompleteStructuredAsync(operation, input, cancellationToken);
+            if (operation != "chapter_review_assessment_batch") return raw;
+            BatchCalls++;
+            var request = Assert.IsType<ChapterReviewBatchAssessmentInput>(input);
+            var output = JsonSerializer.Deserialize<ChapterReviewBatchAssessmentOutput>(raw, WebJson)!;
+            var results = output.Results.ToArray();
+            var original = mode switch
+            {
+                "exact" => "“Deliberate Practice” —",
+                "normalized" => "\"deliberate practice\" -",
+                "swapped" => request.Responses[1].Answer,
+                _ => throw new ArgumentOutOfRangeException(nameof(mode))
+            };
+            results[0] = results[0] with
+            {
+                UnclearWordingSuggestions = [new ReviewWordingSuggestion(original, "Clarify how this phrase connects to the section's main idea.")]
+            };
+            return JsonSerializer.Serialize(new ChapterReviewBatchAssessmentOutput(results), WebJson);
         }
     }
 

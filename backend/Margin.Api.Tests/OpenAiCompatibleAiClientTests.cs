@@ -28,6 +28,36 @@ public sealed class OpenAiCompatibleAiClientTests
         Assert.True(payload.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("strict").GetBoolean());
     }
 
+    [Theory]
+    [InlineData("chapter_review_assessment")]
+    [InlineData("chapter_review_assessment_batch")]
+    public async Task Writing_correction_contract_requires_verbatim_originals_from_the_corresponding_answer(string operation)
+    {
+        string? requestJson = null;
+        var handler = new RecordingHandler(async request => { requestJson = await request.Content!.ReadAsStringAsync(); return Success("{}"); });
+        var client = new OpenAiCompatibleAiClient(new HttpClient(handler), Options.Create(new AiOptions
+        { ChatCompletionsEndpoint = "https://example.invalid/chat", ApiKey = "test", Model = "test" }), NullLogger<OpenAiCompatibleAiClient>.Instance);
+
+        await client.CompleteStructuredAsync(operation, new { responses = Array.Empty<object>() }, TestContext.Current.CancellationToken);
+
+        using var payload = JsonDocument.Parse(requestJson!);
+        var prompt = payload.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+        Assert.Contains("exact, case-sensitive substring", prompt);
+        Assert.Contains("without normalizing or reconstructing it", prompt);
+        if (operation.EndsWith("_batch", StringComparison.Ordinal))
+            Assert.Contains("Never carry feedback or quoted text from one itemId to another", prompt);
+        var schema = payload.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
+        var properties = operation.EndsWith("_batch", StringComparison.Ordinal)
+            ? schema.GetProperty("properties").GetProperty("results").GetProperty("items").GetProperty("properties")
+            : schema.GetProperty("properties");
+        foreach (var collection in new[] { "spellingCorrections", "unclearWordingSuggestions" })
+        {
+            var description = properties.GetProperty(collection).GetProperty("items").GetProperty("properties").GetProperty("original").GetProperty("description").GetString();
+            Assert.Contains("exact case-sensitive substring copied verbatim", description);
+            if (operation.EndsWith("_batch", StringComparison.Ordinal)) Assert.Contains("itemId", description);
+        }
+    }
+
     [Fact]
     public async Task SendsStrictSchemaLimitsAndConfiguredReasoningEffort()
     {

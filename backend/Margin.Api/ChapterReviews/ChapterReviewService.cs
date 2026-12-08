@@ -813,12 +813,12 @@ public sealed class ChapterReviewService
         if (assessment.SpellingCorrections.Any(x => string.IsNullOrWhiteSpace(x.Original) || string.IsNullOrWhiteSpace(x.Correction)
             || x.Original.Length > 120 || x.Correction.Length > 120))
             throw new ReviewAssessmentValidationException("invalid_spelling_correction");
-        if (assessment.SpellingCorrections.Any(x => !answer.Contains(x.Original, StringComparison.OrdinalIgnoreCase)))
+        if (assessment.SpellingCorrections.Any(x => !answer.Contains(x.Original, StringComparison.Ordinal)))
             throw new ReviewAssessmentValidationException("spelling_original_not_in_answer");
         if (assessment.UnclearWordingSuggestions.Any(x => string.IsNullOrWhiteSpace(x.Original) || string.IsNullOrWhiteSpace(x.Suggestion)
             || x.Original.Length > 300 || x.Suggestion.Length > 500))
             throw new ReviewAssessmentValidationException("invalid_unclear_wording_suggestion");
-        if (assessment.UnclearWordingSuggestions.Any(x => !answer.Contains(x.Original, StringComparison.OrdinalIgnoreCase)))
+        if (assessment.UnclearWordingSuggestions.Any(x => !answer.Contains(x.Original, StringComparison.Ordinal)))
             throw new ReviewAssessmentValidationException("unclear_wording_original_not_in_answer");
     }
     private static string SerializeWritingCorrections(ChapterReviewAssessmentOutput assessment) =>
