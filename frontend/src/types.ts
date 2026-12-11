@@ -81,13 +81,21 @@ export interface ChapterReviewFeedback {
   status: 'understood' | 'partially_understood' | 'needs_revision'
   understandingFeedback: string
   writing: {
-    spelling: { original: string; correction: string }[]
+    spelling: ChapterReviewWritingCorrection[]
+    grammarCorrections?: ChapterReviewWritingCorrection[]
     grammar: string
     unclearWording: { original: string; suggestion: string }[]
     isStructured: boolean
   }
   sourcePages: number[]
   explanation: string | null
+}
+export interface ChapterReviewWritingCorrection {
+  original: string
+  correction: string
+  explanation: string | null
+  startOffset: number | null
+  endOffset: number | null
 }
 export interface ChapterReviewQuestion { id: string; order: number; prompt: string; draft: string | null; submittedText: string | null; revision: number | null; feedback: ChapterReviewFeedback | null }
 export interface ChapterReview { id: string; bookId: string; chapterId: string; sectionTitle: string; status: 'inprogress' | 'completed' | 'needsrevisit' | 'failed'; generationStatus: 'pending' | 'ready' | 'failed'; generationFailureCode: string | null; generationFailure: string | null; generationRecoveryToken: string | null; batchFailureCode: string | null; batchFailure: string | null; batchRecoveryToken: string | null; questions: ChapterReviewQuestion[]; summary: { prompt: string; draft: string | null; submittedText: string | null; revision: number | null; feedback: ChapterReviewFeedback | null }; canContinueAnyway: boolean; updatedAt: string }

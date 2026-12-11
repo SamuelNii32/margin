@@ -53,12 +53,13 @@ public sealed class DeterministicTestAiClient : IAiClient
                 ? "The central idea is understandable, but the sentence has grammar errors to revise."
                 : "Grammar is considered separately; minor errors do not block understanding.";
             var spelling = new List<object>();
-            if (answer.Contains("nonconcious", StringComparison.Ordinal)) spelling.Add(new { original = "nonconcious", correction = "nonconscious" });
-            else if (answer.Contains("concious", StringComparison.Ordinal)) spelling.Add(new { original = "concious", correction = "conscious" });
+            if (answer.Contains("nonconcious", StringComparison.Ordinal)) spelling.Add(Correction(answer, "nonconcious", "nonconscious", "The correct spelling includes ‘sc’."));
+            else if (answer.Contains("concious", StringComparison.Ordinal)) spelling.Add(Correction(answer, "concious", "conscious", "The correct spelling includes ‘sc’."));
+            var grammarCorrections = GrammarCorrections(answer);
             var unclear = answer.Contains("sort of thing", StringComparison.OrdinalIgnoreCase)
                 ? new[] { new { original = "sort of thing", suggestion = "You may mean a repeated habit or response." } } : [];
             return JsonSerializer.Serialize(new { understandingStatus = status, understandingFeedback = understanding, grammarFeedback = grammar,
-                spellingCorrections = spelling, unclearWordingSuggestions = unclear, sourceParagraphIds = sourceIds });
+                spellingCorrections = spelling, grammarCorrections, unclearWordingSuggestions = unclear, sourceParagraphIds = sourceIds });
         }
         if (string.Equals(operation, "chapter_review_assessment_batch", StringComparison.Ordinal))
         {
@@ -76,15 +77,16 @@ public sealed class DeterministicTestAiClient : IAiClient
                     || answer.Contains("gibberish", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(answer.Trim(), prompt.Trim(), StringComparison.OrdinalIgnoreCase) || answer.Length < 12;
                 var spelling = new List<object>();
-                if (answer.Contains("nonconcious", StringComparison.Ordinal)) spelling.Add(new { original = "nonconcious", correction = "nonconscious" });
-                else if (answer.Contains("concious", StringComparison.Ordinal)) spelling.Add(new { original = "concious", correction = "conscious" });
+                if (answer.Contains("nonconcious", StringComparison.Ordinal)) spelling.Add(Correction(answer, "nonconcious", "nonconscious", "The correct spelling includes ‘sc’."));
+                else if (answer.Contains("concious", StringComparison.Ordinal)) spelling.Add(Correction(answer, "concious", "conscious", "The correct spelling includes ‘sc’."));
+                var grammarCorrections = GrammarCorrections(answer);
                 var unclear = answer.Contains("sort of thing", StringComparison.OrdinalIgnoreCase)
                     ? new[] { new { original = "sort of thing", suggestion = "You may mean a repeated habit or response." } } : [];
                 return new { itemId = Read(response, "itemId", "ItemId"),
                     understandingStatus = needsRevision ? "needs_revision" : partial ? "partially_understood" : "understood",
                     understandingFeedback = needsRevision ? "This response needs help with the section’s key idea." : partial ? "You have part of the idea; add the missing connection." : "You identified the key idea in your own words.",
                     grammarFeedback = answer.Contains("grammar mistakes", StringComparison.OrdinalIgnoreCase) ? "The idea is understandable, but the grammar needs revision." : "Grammar is assessed separately from understanding.",
-                    spellingCorrections = spelling, unclearWordingSuggestions = unclear,
+                    spellingCorrections = spelling, grammarCorrections, unclearWordingSuggestions = unclear,
                     sourceParagraphIds = ReadElement(response, "sourceParagraphIds", "SourceParagraphIds").EnumerateArray().Select(x => x.GetGuid()).ToArray() };
             }).ToArray();
             return JsonSerializer.Serialize(new { results });
@@ -219,6 +221,22 @@ public sealed class DeterministicTestAiClient : IAiClient
         element.TryGetProperty(camel, out var value) || element.TryGetProperty(pascal, out value)
             ? value.GetString() ?? ""
             : "";
+
+    private static object Correction(string answer, string original, string correction, string explanation)
+    {
+        var startOffset = answer.IndexOf(original, StringComparison.Ordinal);
+        return new { original, correction, explanation, startOffset, endOffset = startOffset + original.Length };
+    }
+
+    private static IReadOnlyList<object> GrammarCorrections(string answer)
+    {
+        var corrections = new List<object>();
+        if (answer.Contains("cut offs", StringComparison.Ordinal))
+            corrections.Add(Correction(answer, "cut offs", "cuts out", "Use ‘cuts’ with ‘the redesign.’ ‘Cuts out’ means eliminates."));
+        if (answer.Contains("rids of", StringComparison.Ordinal))
+            corrections.Add(Correction(answer, "rids of", "gets rid of", "The expression is ‘gets rid of something.’"));
+        return corrections;
+    }
 
     private static JsonElement ReadElement(JsonElement element, string camel, string pascal) =>
         element.TryGetProperty(camel, out var value) || element.TryGetProperty(pascal, out value) ? value : throw new KeyNotFoundException(camel);

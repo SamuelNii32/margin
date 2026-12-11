@@ -44,18 +44,42 @@ public sealed class OpenAiCompatibleAiClientTests
         var prompt = payload.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
         Assert.Contains("exact, case-sensitive substring", prompt);
         Assert.Contains("without normalizing or reconstructing it", prompt);
+        Assert.Contains("Put citations only in", prompt);
+        Assert.Contains("Never include paragraph IDs, UUIDs", prompt);
         if (operation.EndsWith("_batch", StringComparison.Ordinal))
             Assert.Contains("Never carry feedback or quoted text from one itemId to another", prompt);
         var schema = payload.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
         var properties = operation.EndsWith("_batch", StringComparison.Ordinal)
             ? schema.GetProperty("properties").GetProperty("results").GetProperty("items").GetProperty("properties")
             : schema.GetProperty("properties");
-        foreach (var collection in new[] { "spellingCorrections", "unclearWordingSuggestions" })
+        foreach (var collection in new[] { "spellingCorrections", "grammarCorrections", "unclearWordingSuggestions" })
         {
             var description = properties.GetProperty(collection).GetProperty("items").GetProperty("properties").GetProperty("original").GetProperty("description").GetString();
             Assert.Contains("exact case-sensitive substring copied verbatim", description);
             if (operation.EndsWith("_batch", StringComparison.Ordinal)) Assert.Contains("itemId", description);
+            if (collection != "unclearWordingSuggestions")
+            {
+                var correction = properties.GetProperty(collection).GetProperty("items");
+                Assert.Equal(new[] { "original", "correction", "explanation", "startOffset", "endOffset" }, correction.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
+                Assert.Contains("UTF-16", correction.GetProperty("properties").GetProperty("startOffset").GetProperty("description").GetString());
+            }
         }
+    }
+
+    [Fact]
+    public async Task Feedback_explanation_prompt_keeps_internal_citations_out_of_prose()
+    {
+        string? requestJson = null;
+        var handler = new RecordingHandler(async request => { requestJson = await request.Content!.ReadAsStringAsync(); return Success("{}"); });
+        var client = new OpenAiCompatibleAiClient(new HttpClient(handler), Options.Create(new AiOptions
+        { ChatCompletionsEndpoint = "https://example.invalid/chat", ApiKey = "test", Model = "test" }), NullLogger<OpenAiCompatibleAiClient>.Instance);
+
+        await client.CompleteStructuredAsync("chapter_review_feedback_explanation", new { }, TestContext.Current.CancellationToken);
+
+        using var payload = JsonDocument.Parse(requestJson!);
+        var prompt = payload.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+        Assert.Contains("Never include paragraph IDs, UUIDs", prompt);
+        Assert.Contains("validated source links separately", prompt);
     }
 
     [Fact]
@@ -159,7 +183,7 @@ public sealed class OpenAiCompatibleAiClientTests
         Assert.Equal(new[] { "prompt", "answerGuide", "sourceParagraphIds" }, question.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal(1, question.GetProperty("properties").GetProperty("sourceParagraphIds").GetProperty("minItems").GetInt32());
         var assessmentSchema = assessment.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
-        Assert.Equal(new[] { "understandingStatus", "understandingFeedback", "grammarFeedback", "spellingCorrections", "unclearWordingSuggestions", "sourceParagraphIds" },
+        Assert.Equal(new[] { "understandingStatus", "understandingFeedback", "grammarFeedback", "spellingCorrections", "grammarCorrections", "unclearWordingSuggestions", "sourceParagraphIds" },
             assessmentSchema.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal(1, assessmentSchema.GetProperty("properties").GetProperty("sourceParagraphIds").GetProperty("minItems").GetInt32());
         Assert.All(logger.Messages, message => Assert.DoesNotContain("model= gpt-6-luna", message, StringComparison.Ordinal));

@@ -243,4 +243,17 @@ pwsh -File .tmp\prepare-supabase.ps1 -Mode Inspect
 
 The last confirmed hosted history already contains all 18 migrations through `20261127170129_AddChapterReviewWritingCorrections`, verified in order on 30 November 2026. A future Inspect should begin from that baseline; review any new manifest/hash and backup before a separately authorized Apply. For the current release, no migration is pending. When deployment is authorized, rebuild/redeploy `margin-api`, then rebuild/redeploy `margin-web`. The Blueprint already carries the operation-specific AI settings; no secret value changes are required.
 
-Local verification for this release: backend **248/248** tests passed; frontend **101/101** tests passed; the Release solution build passed with zero warnings/errors; the production frontend build passed with **172 modules**; compiled migration/model checks and isolated PostgreSQL execution passed. The updated paginated result fixture was rendered and visually inspected in headless Edge at 1365px desktop, 768px tablet, and the reliable 518px phone breakpoint. Exact 390px interactive testing was blocked by Windows Edge's minimum viewport and the interactive browser helper's newer-Node requirement. This does not claim an authenticated hosted journey, physical iPhone Safari, full keyboard traversal, or real-provider grading quality.
+Latest local verification: backend **273/273** tests passed; frontend **109/109** tests passed; the Release solution build passed with zero warnings or errors; the production frontend build passed with **175 modules**; and EF reports no pending model change. The updated review fixture was rendered and visually inspected in headless Edge at 1365px desktop, 768px tablet, and the reliable 518px phone-like breakpoint. Exact 390px interactive testing was blocked by Windows Edge's minimum viewport, and the Computer Use browser host was unavailable. This does not claim an authenticated hosted journey, physical iPhone Safari, full keyboard traversal in a live browser, or real-provider grading quality.
+# Unreleased inline chapter-review corrections (verified locally 11 December 2026)
+
+Chapter-review assessment responses now carry bounded, persisted spelling and grammar corrections with exact UTF-16 answer offsets and plain-English reasons. This extends the existing `WritingCorrectionsJson` payload and does not change the EF model or database schema. Historical correction JSON and prose feedback remain readable; entries without reliable offsets use a labelled list rather than guessed inline placement. Popup viewing is frontend-only and makes no provider call.
+
+Release requirements:
+
+1. No database migration or new Render variable is required. The latest confirmed hosted baseline remains all 18 migrations through `20261127170129_AddChapterReviewWritingCorrections`, verified on 30 November 2026.
+2. Rebuild/redeploy `margin-api` first so new assessments persist the expanded strict correction contract.
+3. Rebuild/redeploy `margin-web` second so exact anchored corrections render inline; the frontend remains tolerant of historical payloads.
+4. Acceptance-check one deterministic or disposable review containing spelling, grammar, uncertain wording, repeated text, and no-error answers. Confirm popups make no network request, revision replaces only the revised answer's markings, and old reviews remain readable.
+5. Check an actual iPhone Safari and a 390px-class phone before declaring physical-device acceptance. Local headless Edge inspection covered 518px phone-like, 768px tablet, and 1365px desktop fixtures only.
+
+Rollback remains application-only: restore the prior API and web builds. No schema rollback applies.

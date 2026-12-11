@@ -62,6 +62,7 @@ public sealed class ChapterReviewEndpointTests
     [InlineData("missing_field", "missing_grammar_feedback")]
     [InlineData("invalid_status", "invalid_understanding_status")]
     [InlineData("missing_spelling", "missing_spelling_corrections")]
+    [InlineData("missing_grammar_corrections", "missing_grammar_corrections")]
     [InlineData("missing_unclear_wording", "missing_unclear_wording_suggestions")]
     [InlineData("empty_citations", "missing_source_paragraph_ids")]
     [InlineData("unknown_citation", "unknown_source_paragraph_id")]
@@ -258,6 +259,7 @@ public sealed class ChapterReviewEndpointTests
                 ["understandingFeedback"] = "The response identifies the main idea.",
                 ["grammarFeedback"] = "The response is readable.",
                 ["spellingCorrections"] = Array.Empty<object>(),
+                ["grammarCorrections"] = Array.Empty<object>(),
                 ["unclearWordingSuggestions"] = Array.Empty<object>(),
                 ["sourceParagraphIds"] = assessment.SourceParagraphIds.Take(1).ToArray()
             };
@@ -265,6 +267,7 @@ public sealed class ChapterReviewEndpointTests
             if (mode == "revision_invalid_once") output.Remove("grammarFeedback");
             if (mode == "invalid_status") output["understandingStatus"] = "mostly_correct";
             if (mode == "missing_spelling") output.Remove("spellingCorrections");
+            if (mode == "missing_grammar_corrections") output.Remove("grammarCorrections");
             if (mode == "missing_unclear_wording") output.Remove("unclearWordingSuggestions");
             if (mode == "empty_citations") output["sourceParagraphIds"] = Array.Empty<Guid>();
             if (mode == "unknown_citation") output["sourceParagraphIds"] = new[] { Guid.NewGuid() };

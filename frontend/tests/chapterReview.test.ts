@@ -121,14 +121,23 @@ test('feedback explanations sit under understanding and preserve saved feedback 
   assert.match(styles, /\.review-feedback-explanation/)
 })
 
+test('review citations render only as readable PDF page links', () => {
+  assert.match(feedback, /feedback\.sourcePages\.map/)
+  assert.match(feedback, /PDF p\. \{page\}/)
+  assert.match(feedback, /Preview original PDF page/)
+  assert.doesNotMatch(feedback, /sourceParagraphIds|paragraphId/)
+})
+
 test('structured writing feedback separates spelling grammar and uncertain wording while retaining legacy prose', () => {
-  assert.match(feedback, /Spelling/)
-  assert.match(feedback, /item\.original/)
-  assert.match(feedback, /item\.correction/)
+  assert.match(feedback, /review-inline-correction/)
+  assert.match(feedback, /aria-haspopup="dialog"/)
+  assert.match(feedback, /Writing corrections/)
   assert.match(feedback, /Unclear wording/)
   assert.match(feedback, /Suggested interpretation:/)
   assert.match(feedback, /feedback\.writing\.isStructured/)
   assert.match(feedback, /Writing feedback/)
+  assert.match(styles, /text-decoration: underline wavy/)
+  assert.match(styles, /review-inline-correction\.grammar/)
 })
 
 test('revision drafts survive reload and remain isolated by account book and review', () => {

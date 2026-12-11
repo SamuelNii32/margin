@@ -10,9 +10,9 @@ public sealed record ReviewBatchResponseRequest(string Kind, Guid? QuestionId, s
 public sealed record SubmitReviewBatchRequest(Guid RequestId, IReadOnlyList<ReviewBatchResponseRequest> Responses);
 public sealed record ExplainReviewFeedbackRequest(Guid RequestId);
 public sealed record RetryReviewBatchSaveRequest(string RecoveryToken);
-public sealed record ReviewSpellingCorrectionDto(string Original, string Correction);
+public sealed record ReviewCorrectionDto(string Original, string Correction, string? Explanation, int? StartOffset, int? EndOffset);
 public sealed record ReviewWordingSuggestionDto(string Original, string Suggestion);
-public sealed record ReviewWritingFeedbackDto(IReadOnlyList<ReviewSpellingCorrectionDto> Spelling, string Grammar,
+public sealed record ReviewWritingFeedbackDto(IReadOnlyList<ReviewCorrectionDto> Spelling, IReadOnlyList<ReviewCorrectionDto> GrammarCorrections, string Grammar,
     IReadOnlyList<ReviewWordingSuggestionDto> UnclearWording, bool IsStructured);
 public sealed record ReviewFeedbackDto(string Status, string UnderstandingFeedback, ReviewWritingFeedbackDto Writing,
     IReadOnlyList<int> SourcePages, string? Explanation)

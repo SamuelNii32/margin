@@ -80,6 +80,41 @@ public sealed class ChapterReviewServiceTests : IDisposable
         Assert.Equal(assessed.UpdatedAt, duplicate!.UpdatedAt);
     }
 
+    [Fact]
+    public async Task Batch_persists_exact_spelling_and_grammar_anchors_and_revision_replaces_only_changed_markings()
+    {
+        var ai = new DeterministicTestAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var answer = "The concious redesign cut offs unnecessary time and it also rids of distractions.";
+        var request = Batch(review!) with
+        {
+            Responses = Batch(review!).Responses.Select((item, index) => index == 0 ? item with { Text = answer } : item).ToArray()
+        };
+
+        review = await service.SubmitBatchAsync(owner, bookId, review.Id, request, TestContext.Current.CancellationToken);
+
+        var writing = review!.Questions[0].Feedback!.Writing;
+        var spelling = Assert.Single(writing.Spelling);
+        Assert.Equal(answer.IndexOf("concious", StringComparison.Ordinal), spelling.StartOffset);
+        Assert.Equal("The correct spelling includes ‘sc’.", spelling.Explanation);
+        Assert.Equal(2, writing.GrammarCorrections.Count);
+        Assert.All(writing.GrammarCorrections, item => Assert.Equal(item.Original, answer[item.StartOffset!.Value..item.EndOffset!.Value]));
+        var calls = ai.Calls;
+
+        var revisedText = "The conscious redesign removes unnecessary time and gets rid of distractions.";
+        var revision = new SubmitReviewBatchRequest(Guid.NewGuid(),
+        [new("question", review.Questions[0].Id, revisedText, Guid.NewGuid(), review.Questions[0].Revision)]);
+        var revised = await service.SubmitBatchAsync(owner, bookId, review.Id, revision, TestContext.Current.CancellationToken);
+
+        Assert.Equal(calls + 1, ai.Calls);
+        Assert.Empty(revised!.Questions[0].Feedback!.Writing.Spelling);
+        Assert.Empty(revised.Questions[0].Feedback.Writing.GrammarCorrections);
+        Assert.Equal(answer, (await db.ChapterReviewAnswers.Where(x => x.QuestionId == review.Questions[0].Id)
+            .OrderBy(x => x.Revision).FirstAsync(TestContext.Current.CancellationToken)).Response);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -195,6 +230,113 @@ public sealed class ChapterReviewServiceTests : IDisposable
         Assert.Null(revised!.Questions[0].Feedback!.Explanation);
         await service.ExplainQuestionFeedbackAsync(owner, bookId, review.Id, question.Id, Guid.NewGuid(), TestContext.Current.CancellationToken);
         Assert.Equal(calls + 4, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Batch_grading_and_revision_keep_structured_sources_but_remove_internal_ids_from_feedback_prose()
+    {
+        var legitimateGuid = Guid.NewGuid();
+        var ai = new CitationLeakingAiClient(paragraphIds[0], legitimateGuid);
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var initial = Batch(review!);
+        initial = initial with { Responses = initial.Responses.Select((response, index) => index == 0
+            ? response with { Text = "Practice connects progress, but it is a sort of thing I understood nonconcious." }
+            : response).ToArray() };
+
+        review = await service.SubmitBatchAsync(owner, bookId, review!.Id, initial, TestContext.Current.CancellationToken);
+
+        var feedback = review!.Questions[0].Feedback!;
+        Assert.DoesNotContain(paragraphIds[0].ToString(), JsonSerializer.Serialize(feedback), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(legitimateGuid.ToString(), feedback.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([1], feedback.SourcePages);
+        Assert.Equal("nonconscious", feedback.Writing.Spelling.Single().Correction);
+        Assert.Equal("You may mean a repeated habit or response.", feedback.Writing.UnclearWording.Single().Suggestion);
+        var firstSaved = await db.ChapterReviewAnswers.SingleAsync(x => x.QuestionId == review.Questions[0].Id, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(paragraphIds[0].ToString(), firstSaved.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+
+        var revision = new SubmitReviewBatchRequest(Guid.NewGuid(),
+        [
+            new("question", review.Questions[0].Id,
+                "A revised answer connects deliberate practice to progress, though it remains a sort of thing nonconcious.",
+                Guid.NewGuid(), review.Questions[0].Revision)
+        ]);
+        var revised = await service.SubmitBatchAsync(owner, bookId, review.Id, revision, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, ai.BatchCalls);
+        Assert.Equal(1, revised!.Questions[0].Revision);
+        Assert.DoesNotContain(paragraphIds[0].ToString(), JsonSerializer.Serialize(revised.Questions[0].Feedback), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([1], revised.Questions[0].Feedback!.SourcePages);
+    }
+
+    [Fact]
+    public async Task Individual_legacy_grading_removes_internal_ids_from_prose_without_weakening_structured_sources()
+    {
+        var legitimateGuid = Guid.NewGuid();
+        var ai = new CitationLeakingAiClient(paragraphIds[0], legitimateGuid);
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        var assessed = await service.SubmitQuestionAsync(owner, bookId, review!.Id, review.Questions[0].Id,
+            new("Practice connects progress, though it is a sort of thing nonconcious.", Guid.NewGuid()), TestContext.Current.CancellationToken);
+
+        var feedback = assessed!.Questions[0].Feedback!;
+        Assert.Equal(1, ai.IndividualCalls);
+        Assert.DoesNotContain(paragraphIds[0].ToString(), JsonSerializer.Serialize(feedback), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(legitimateGuid.ToString(), feedback.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([1], feedback.SourcePages);
+        Assert.Equal("nonconscious", feedback.Writing.Spelling.Single().Correction);
+        Assert.Equal("You may mean a repeated habit or response.", feedback.Writing.UnclearWording.Single().Suggestion);
+    }
+
+    [Fact]
+    public async Task Existing_saved_feedback_and_new_explanations_hide_only_known_internal_ids_without_rewriting_history()
+    {
+        var legitimateGuid = Guid.NewGuid();
+        var initialAi = new DeterministicTestAiClient();
+        Guid reviewId; Guid questionId;
+        await using (var setup = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(setup, initialAi, TimeProvider.System);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+            reviewId = review!.Id; questionId = review.Questions[0].Id;
+            var answer = await setup.ChapterReviewAnswers.SingleAsync(x => x.QuestionId == questionId, TestContext.Current.CancellationToken);
+            answer.UnderstandingFeedback = $"You understood the idea [{paragraphIds[0]}]. Reference code {legitimateGuid} remains.";
+            answer.GrammarFeedback = $"Grammar is clear ({paragraphIds[0]}).";
+            answer.WritingCorrectionsJson = JsonSerializer.Serialize(new ReviewWritingCorrections(
+                [new("word", $"correction [{paragraphIds[0]}]")],
+                [new("phrase", $"suggestion [{paragraphIds[0]}]")]));
+            answer.FeedbackExplanation = $"Historical explanation [{paragraphIds[0]}].";
+            answer.FeedbackExplanationVersionHash = "stale";
+            var summary = await setup.ChapterReviewSummaryAttempts.SingleAsync(x => x.ReviewId == reviewId, TestContext.Current.CancellationToken);
+            summary.UnderstandingFeedback = $"Summary feedback [{paragraphIds[0]}].";
+            summary.FeedbackExplanation = null;
+            summary.FeedbackExplanationVersionHash = null;
+            await setup.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+
+        var ai = new CitationLeakingAiClient(paragraphIds[0], legitimateGuid);
+        await using var db = new MarginDbContext(options);
+        var serviceUnderTest = new ChapterReviewService(db, ai, TimeProvider.System);
+        var reopened = await serviceUnderTest.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
+        var feedback = reopened!.Questions[0].Feedback!;
+        Assert.DoesNotContain(paragraphIds[0].ToString(), JsonSerializer.Serialize(feedback), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(legitimateGuid.ToString(), feedback.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([1], feedback.SourcePages);
+        var raw = await db.ChapterReviewAnswers.AsNoTracking().SingleAsync(x => x.QuestionId == questionId, TestContext.Current.CancellationToken);
+        Assert.Contains(paragraphIds[0].ToString(), raw.UnderstandingFeedback, StringComparison.OrdinalIgnoreCase);
+
+        var explainedQuestion = await serviceUnderTest.ExplainQuestionFeedbackAsync(owner, bookId, reviewId, questionId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var explainedSummary = await serviceUnderTest.ExplainSummaryFeedbackAsync(owner, bookId, reviewId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, ai.ExplanationCalls);
+        Assert.All(ai.ExplanationInputs, input => Assert.DoesNotContain(paragraphIds[0].ToString(), JsonSerializer.Serialize(input), StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(paragraphIds[0].ToString(), explainedQuestion!.Questions[0].Feedback!.Explanation!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(legitimateGuid.ToString(), explainedQuestion.Questions[0].Feedback!.Explanation!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(paragraphIds[0].ToString(), explainedSummary!.Summary.Feedback!.Explanation!, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -384,8 +526,10 @@ public sealed class ChapterReviewServiceTests : IDisposable
         Assert.Equal(1, failingAi.BatchCalls);
     }
 
-    [Fact]
-    public async Task Malformed_revision_writing_correction_is_rejected_atomically_and_preserves_previous_feedback()
+    [Theory]
+    [InlineData("spelling", "spelling_original_not_in_answer")]
+    [InlineData("grammar", "grammar_original_not_in_answer")]
+    public async Task Malformed_revision_writing_correction_is_rejected_atomically_and_preserves_previous_feedback(string category, string reason)
     {
         var initialAi = new DeterministicTestAiClient();
         Guid reviewId; Guid questionId; string original;
@@ -396,7 +540,7 @@ public sealed class ChapterReviewServiceTests : IDisposable
             review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
             reviewId = review!.Id; questionId = review.Questions[0].Id; original = review.Questions[0].SubmittedText!;
         }
-        var malformedAi = new InvalidWritingCorrectionAiClient();
+        var malformedAi = new InvalidWritingCorrectionAiClient(category);
         await using var db = new MarginDbContext(options);
         var resumed = new ChapterReviewService(db, malformedAi, TimeProvider.System);
 
@@ -406,7 +550,7 @@ public sealed class ChapterReviewServiceTests : IDisposable
         var reopened = await resumed.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, malformedAi.BatchCalls);
-        Assert.Equal("spelling_original_not_in_answer", rejected.Reason);
+        Assert.Equal(reason, rejected.Reason);
         Assert.Equal(original, reopened!.Questions[0].SubmittedText);
         Assert.Equal(0, reopened.Questions[0].Revision);
     }
@@ -1120,7 +1264,7 @@ public sealed class ChapterReviewServiceTests : IDisposable
         }
     }
 
-    private sealed class InvalidWritingCorrectionAiClient : IAiClient
+    private sealed class InvalidWritingCorrectionAiClient(string category) : IAiClient
     {
         private readonly DeterministicTestAiClient inner = new();
         public int BatchCalls { get; private set; }
@@ -1133,7 +1277,7 @@ public sealed class ChapterReviewServiceTests : IDisposable
             using var document = JsonDocument.Parse(raw);
             var results = document.RootElement.GetProperty("results").EnumerateArray()
                 .Select(x => JsonSerializer.Deserialize<Dictionary<string, object?>>(x.GetRawText())!).ToArray();
-            results[0]["spellingCorrections"] = new[] { new { original = "not in the submitted answer", correction = "replacement" } };
+            results[0][category == "grammar" ? "grammarCorrections" : "spellingCorrections"] = new[] { new { original = "not in the submitted answer", correction = "replacement", explanation = "A test correction.", startOffset = 0, endOffset = 27 } };
             return JsonSerializer.Serialize(new { results });
         }
     }
@@ -1162,6 +1306,67 @@ public sealed class ChapterReviewServiceTests : IDisposable
             results[0] = results[0] with
             {
                 UnclearWordingSuggestions = [new ReviewWordingSuggestion(original, "Clarify how this phrase connects to the section's main idea.")]
+            };
+            return JsonSerializer.Serialize(new ChapterReviewBatchAssessmentOutput(results), WebJson);
+        }
+    }
+
+    private sealed class CitationLeakingAiClient(Guid internalParagraphId, Guid legitimateGuid) : IAiClient
+    {
+        private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+        private readonly DeterministicTestAiClient inner = new();
+        public int BatchCalls { get; private set; }
+        public int IndividualCalls { get; private set; }
+        public int ExplanationCalls { get; private set; }
+        public List<ChapterReviewFeedbackExplanationInput> ExplanationInputs { get; } = [];
+        public bool IsConfigured => true; public string ProviderLabel => "test"; public string Model => "test";
+
+        public async Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            if (operation == "chapter_review_feedback_explanation")
+            {
+                ExplanationCalls++;
+                ExplanationInputs.Add(Assert.IsType<ChapterReviewFeedbackExplanationInput>(input));
+                return JsonSerializer.Serialize(new
+                {
+                    explanation = $"The missing connection is clearer here [{internalParagraphId}]. Reference code {legitimateGuid} remains."
+                });
+            }
+
+            var raw = await inner.CompleteStructuredAsync(operation, input, cancellationToken);
+            if (operation == "chapter_review_assessment")
+            {
+                IndividualCalls++;
+                var individualRequest = Assert.IsType<ChapterReviewAssessmentInput>(input);
+                var individualOutput = JsonSerializer.Deserialize<ChapterReviewAssessmentOutput>(raw, WebJson)!;
+                return JsonSerializer.Serialize(individualOutput with
+                {
+                    UnderstandingFeedback = $"You identified the key idea [{internalParagraphId}]. Reference code {legitimateGuid} remains.",
+                    GrammarFeedback = $"Grammar is clear ({internalParagraphId}).",
+                    SpellingCorrections = individualRequest.Answer.Contains("nonconcious", StringComparison.Ordinal)
+                        ? [new ReviewSpellingCorrection("nonconcious", $"nonconscious [{internalParagraphId}]", "Correct spelling.", individualRequest.Answer.IndexOf("nonconcious", StringComparison.Ordinal), individualRequest.Answer.IndexOf("nonconcious", StringComparison.Ordinal) + "nonconcious".Length)]
+                        : [],
+                    UnclearWordingSuggestions = individualRequest.Answer.Contains("sort of thing", StringComparison.Ordinal)
+                        ? [new ReviewWordingSuggestion("sort of thing", $"You may mean a repeated habit or response. [{internalParagraphId}]")]
+                        : []
+                }, WebJson);
+            }
+            if (operation != "chapter_review_assessment_batch") return raw;
+            BatchCalls++;
+            var request = Assert.IsType<ChapterReviewBatchAssessmentInput>(input);
+            var output = JsonSerializer.Deserialize<ChapterReviewBatchAssessmentOutput>(raw, WebJson)!;
+            var results = output.Results.ToArray();
+            var firstAnswer = request.Responses[0].Answer;
+            results[0] = results[0] with
+            {
+                UnderstandingFeedback = $"You identified the key idea [{internalParagraphId}]. Reference code {legitimateGuid} remains.",
+                GrammarFeedback = $"Grammar is clear ({internalParagraphId}).",
+                SpellingCorrections = firstAnswer.Contains("nonconcious", StringComparison.Ordinal)
+                    ? [new ReviewSpellingCorrection("nonconcious", $"nonconscious [{internalParagraphId}]", "Correct spelling.", firstAnswer.IndexOf("nonconcious", StringComparison.Ordinal), firstAnswer.IndexOf("nonconcious", StringComparison.Ordinal) + "nonconcious".Length)]
+                    : [],
+                UnclearWordingSuggestions = firstAnswer.Contains("sort of thing", StringComparison.Ordinal)
+                    ? [new ReviewWordingSuggestion("sort of thing", $"You may mean a repeated habit or response. [{internalParagraphId}]")]
+                    : []
             };
             return JsonSerializer.Serialize(new ChapterReviewBatchAssessmentOutput(results), WebJson);
         }
