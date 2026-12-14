@@ -396,6 +396,29 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Batch_length_exhaustion_preserves_drafts_and_never_retries_automatically()
+    {
+        var ai = new BatchIncompleteAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        foreach (var question in review!.Questions)
+            review = await service.SaveQuestionDraftAsync(owner, bookId, review.Id, question.Id, "Saved draft before an incomplete provider response.", TestContext.Current.CancellationToken);
+        review = await service.SaveSummaryDraftAsync(owner, bookId, review.Id, "Saved summary before an incomplete provider response.", TestContext.Current.CancellationToken);
+        var request = Batch(review!);
+
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => service.SubmitBatchAsync(owner, bookId, review!.Id, request, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ai_incomplete_output", error.Code);
+        Assert.Equal(1, ai.BatchCalls);
+        var reopened = await service.GetAsync(owner, bookId, review!.Id, TestContext.Current.CancellationToken);
+        Assert.All(reopened!.Questions, question => Assert.Equal("Saved draft before an incomplete provider response.", question.Draft));
+        Assert.Equal("Saved summary before an incomplete provider response.", reopened.Summary.Draft);
+        Assert.Empty(await db.ChapterReviewAnswers.ToArrayAsync(TestContext.Current.CancellationToken));
+        Assert.Empty(await db.ChapterReviewSummaryAttempts.ToArrayAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task Batch_preserves_unchanged_legacy_feedback_and_grades_only_missing_items()
     {
         var ai = new DeterministicTestAiClient();
@@ -1260,6 +1283,22 @@ public sealed class ChapterReviewServiceTests : IDisposable
         public Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
         {
             if (operation == "chapter_review_assessment_batch") { BatchCalls++; throw new AiProviderException("ai_timeout", "Timed out.", true); }
+            return inner.CompleteStructuredAsync(operation, input, cancellationToken);
+        }
+    }
+
+    private sealed class BatchIncompleteAiClient : IAiClient
+    {
+        private readonly DeterministicTestAiClient inner = new();
+        public int BatchCalls { get; private set; }
+        public bool IsConfigured => true; public string ProviderLabel => "test"; public string Model => "test";
+        public Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            if (operation == "chapter_review_assessment_batch")
+            {
+                BatchCalls++;
+                throw new AiProviderException("ai_incomplete_output", "The provider exhausted its bounded completion budget.");
+            }
             return inner.CompleteStructuredAsync(operation, input, cancellationToken);
         }
     }

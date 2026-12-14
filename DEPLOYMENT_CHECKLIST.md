@@ -84,7 +84,7 @@ Optional AI overrides such as `Ai__ReasoningEffort`, `Ai__TimeoutSeconds`, and `
 
 ### API — fixed or automatically wired by the Blueprint
 
-`ASPNETCORE_ENVIRONMENT`, `PORT`, `ASPNETCORE_FORWARDEDHEADERS_ENABLED`, `Database__ApplyMigrationsOnStartup`, `DataProtection__KeysPath`, `DocumentStorage__Provider`, `SupabaseAuth__Audience`, `SupabaseStorage__Bucket`, `Ai__ProviderLabel`, `Ai__DailyCallLimit`, `Ai__ChapterReviewGenerationMaxOutputTokens`, `Ai__ChapterReviewGenerationTimeoutSeconds`, `Ai__ChapterReviewAssessmentBatchMaxOutputTokens`, `Ai__ChapterReviewAssessmentBatchTimeoutSeconds`, `Ai__ChapterReviewFeedbackExplanationMaxOutputTokens`, `Ai__ChapterReviewFeedbackExplanationTimeoutSeconds`, `AllowedHosts`, and `Cors__Origins__0`.
+`ASPNETCORE_ENVIRONMENT`, `PORT`, `ASPNETCORE_FORWARDEDHEADERS_ENABLED`, `Database__ApplyMigrationsOnStartup`, `DataProtection__KeysPath`, `DocumentStorage__Provider`, `SupabaseAuth__Audience`, `SupabaseStorage__Bucket`, `Ai__ProviderLabel`, `Ai__DailyCallLimit`, `Ai__ChapterReviewGenerationMaxOutputTokens`, `Ai__ChapterReviewGenerationTimeoutSeconds`, `Ai__ChapterReviewAssessmentBatchMaxOutputTokens`, `Ai__ChapterReviewAssessmentBatchReasoningEffort`, `Ai__ChapterReviewAssessmentBatchTimeoutSeconds`, `Ai__ChapterReviewFeedbackExplanationMaxOutputTokens`, `Ai__ChapterReviewFeedbackExplanationTimeoutSeconds`, `AllowedHosts`, and `Cors__Origins__0`.
 
 Review `Ai__DailyCallLimit=100` against the intended spending budget before the first paid provider smoke test. The cap is stored in PostgreSQL and counts actual provider attempts.
 
@@ -243,7 +243,7 @@ pwsh -File .tmp\prepare-supabase.ps1 -Mode Inspect
 
 The last confirmed hosted history already contains all 18 migrations through `20261127170129_AddChapterReviewWritingCorrections`, verified in order on 30 November 2026. A future Inspect should begin from that baseline; review any new manifest/hash and backup before a separately authorized Apply. For the current release, no migration is pending. When deployment is authorized, rebuild/redeploy `margin-api`, then rebuild/redeploy `margin-web`. The Blueprint already carries the operation-specific AI settings; no secret value changes are required.
 
-Latest local verification: backend **273/273** tests passed; frontend **109/109** tests passed; the Release solution build passed with zero warnings or errors; the production frontend build passed with **175 modules**; and EF reports no pending model change. The updated review fixture was rendered and visually inspected in headless Edge at 1365px desktop, 768px tablet, and the reliable 518px phone-like breakpoint. Exact 390px interactive testing was blocked by Windows Edge's minimum viewport, and the Computer Use browser host was unavailable. This does not claim an authenticated hosted journey, physical iPhone Safari, full keyboard traversal in a live browser, or real-provider grading quality.
+Latest local verification: backend **276/276** tests passed; frontend **109/109** tests passed; the Release solution build passed with 36 existing nullable/analyzer warnings and zero errors; the production frontend build passed with **175 modules**; and EF reports no pending model change. The updated review fixture was rendered and visually inspected in headless Edge at 1365px desktop, 768px tablet, and the reliable 518px phone-like breakpoint. Exact 390px interactive testing was blocked by Windows Edge's minimum viewport, and the Computer Use browser host was unavailable. This does not claim an authenticated hosted journey, physical iPhone Safari, full keyboard traversal in a live browser, or real-provider grading quality.
 # Unreleased inline chapter-review corrections (verified locally 11 December 2026)
 
 Chapter-review assessment responses now carry bounded, persisted spelling and grammar corrections with exact UTF-16 answer offsets and plain-English reasons. This extends the existing `WritingCorrectionsJson` payload and does not change the EF model or database schema. Historical correction JSON and prose feedback remain readable; entries without reliable offsets use a labelled list rather than guessed inline placement. Popup viewing is frontend-only and makes no provider call.
@@ -257,3 +257,18 @@ Release requirements:
 5. Check an actual iPhone Safari and a 390px-class phone before declaring physical-device acceptance. Local headless Edge inspection covered 518px phone-like, 768px tablet, and 1365px desktop fixtures only.
 
 Rollback remains application-only: restore the prior API and web builds. No schema rollback applies.
+
+# Unreleased chapter-review batch completion adjustment (verified locally 14 December 2026)
+
+A hosted `chapter_review_assessment_batch` attempt exhausted the exact 4,000-token completion budget with `finishReason=length` and no visible content. The shared `Ai__ReasoningEffort` was the only reasoning control in source, and `render.yaml` did not define it, so a clean Blueprint sync could leave the batch request using the provider default. The four-result structured schema also grew when exact spelling and grammar corrections were added.
+
+This release changes only chapter-review batch assessment:
+
+- `Ai__ChapterReviewAssessmentBatchMaxOutputTokens=6000` (bounded in code to 1,200–8,000).
+- `Ai__ChapterReviewAssessmentBatchReasoningEffort=none`, normalized independently and preferred over the shared reasoning setting for this operation only.
+- `Ai__ChapterReviewAssessmentBatchTimeoutSeconds=120` remains unchanged.
+- Batch prose is explicitly concise, and the strict schema caps each result at six spelling corrections, six grammar corrections, and four uncertain-wording suggestions. Server validation, stable item matching, atomic persistence, explicit retry, reservations, and save-only recovery remain unchanged.
+
+No database migration or frontend deployment is required. When separately authorized, sync the Blueprint variables above and rebuild/redeploy `margin-api` only. Do not replay an ambiguous or potentially completed submission with a new request ID; use the existing review state and explicit retry controls. Rollback restores the prior API build and the prior batch values (`4000` and removal of the batch-specific reasoning override).
+
+Verification for this adjustment: **276/276** backend tests and **109/109** frontend tests passed; the Release solution and production frontend builds passed; EF reports no pending model changes. Tests use mocked/deterministic provider responses, including exact budget exhaustion, and make no paid request. A real-provider completion remains a post-deployment acceptance check.

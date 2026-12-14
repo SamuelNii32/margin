@@ -39,7 +39,9 @@ services:
       - key: Ai__ChapterReviewGenerationTimeoutSeconds
         value: '120'
       - key: Ai__ChapterReviewAssessmentBatchMaxOutputTokens
-        value: '4000'
+        value: '6000'
+      - key: Ai__ChapterReviewAssessmentBatchReasoningEffort
+        value: 'none'
       - key: Ai__ChapterReviewAssessmentBatchTimeoutSeconds
         value: '120'
       - key: Ai__ChapterReviewFeedbackExplanationMaxOutputTokens

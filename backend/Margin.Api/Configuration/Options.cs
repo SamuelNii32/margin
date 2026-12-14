@@ -53,7 +53,8 @@ public sealed class AiOptions
     public int ChapterReviewGenerationTimeoutSeconds { get; set; } = 120;
     public int MaxOutputTokens { get; set; } = 450;
     public int ChapterReviewGenerationMaxOutputTokens { get; set; } = 4_000;
-    public int ChapterReviewAssessmentBatchMaxOutputTokens { get; set; } = 4_000;
+    public int ChapterReviewAssessmentBatchMaxOutputTokens { get; set; } = 6_000;
+    public string? ChapterReviewAssessmentBatchReasoningEffort { get; set; }
     public int ChapterReviewAssessmentBatchTimeoutSeconds { get; set; } = 120;
     public int ChapterReviewFeedbackExplanationMaxOutputTokens { get; set; } = 900;
     public int ChapterReviewFeedbackExplanationTimeoutSeconds { get; set; } = 60;

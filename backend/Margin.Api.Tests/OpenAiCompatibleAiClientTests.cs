@@ -13,7 +13,7 @@ public sealed class OpenAiCompatibleAiClientTests
 {
     [Theory]
     [InlineData("chapter_review_assessment", 1350, "chapter_review_assessment")]
-    [InlineData("chapter_review_assessment_batch", 4000, "chapter_review_assessment_batch")]
+    [InlineData("chapter_review_assessment_batch", 6000, "chapter_review_assessment_batch")]
     [InlineData("chapter_review_feedback_explanation", 900, "chapter_review_feedback_explanation")]
     public async Task Chapter_review_batch_and_explanation_use_scoped_budgets_and_strict_schemas(string operation, int tokens, string schemaName)
     {
@@ -187,6 +187,50 @@ public sealed class OpenAiCompatibleAiClientTests
             assessmentSchema.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal(1, assessmentSchema.GetProperty("properties").GetProperty("sourceParagraphIds").GetProperty("minItems").GetInt32());
         Assert.All(logger.Messages, message => Assert.DoesNotContain("model= gpt-6-luna", message, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Chapter_review_batch_uses_its_own_bounded_budget_and_reasoning_setting()
+    {
+        var requests = new List<JsonDocument>();
+        var handler = new RecordingHandler(async request =>
+        {
+            requests.Add(JsonDocument.Parse(await request.Content!.ReadAsStringAsync()));
+            return Success("{}");
+        });
+        var options = new AiOptions
+        {
+            ChatCompletionsEndpoint = "https://example.invalid/v1/chat/completions",
+            ApiKey = "not-a-real-key",
+            Model = "gpt-6-luna",
+            ReasoningEffort = "medium",
+            ChapterReviewAssessmentBatchReasoningEffort = " none ",
+            ChapterReviewAssessmentBatchMaxOutputTokens = 6_000
+        };
+        var client = new OpenAiCompatibleAiClient(new HttpClient(handler), Options.Create(options), NullLogger<OpenAiCompatibleAiClient>.Instance);
+
+        await client.CompleteStructuredAsync("chapter_review_assessment_batch", new { responses = Array.Empty<object>() }, TestContext.Current.CancellationToken);
+        await client.CompleteStructuredAsync("chapter_review_assessment", new { answer = "Synthetic" }, TestContext.Current.CancellationToken);
+        options.ChapterReviewAssessmentBatchMaxOutputTokens = 50_000;
+        await client.CompleteStructuredAsync("chapter_review_assessment_batch", new { responses = Array.Empty<object>() }, TestContext.Current.CancellationToken);
+
+        Assert.Equal("none", requests[0].RootElement.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(6_000, requests[0].RootElement.GetProperty("max_completion_tokens").GetInt32());
+        Assert.Equal("medium", requests[1].RootElement.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(1_350, requests[1].RootElement.GetProperty("max_completion_tokens").GetInt32());
+        Assert.Equal("none", requests[2].RootElement.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(8_000, requests[2].RootElement.GetProperty("max_completion_tokens").GetInt32());
+
+        var prompt = requests[0].RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+        Assert.Contains("at most two concise sentences", prompt);
+        Assert.Contains("at most six of each", prompt);
+        Assert.Contains("at most four unclear-wording suggestions", prompt);
+        var properties = requests[0].RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema")
+            .GetProperty("properties").GetProperty("results").GetProperty("items").GetProperty("properties");
+        Assert.Equal(6, properties.GetProperty("spellingCorrections").GetProperty("maxItems").GetInt32());
+        Assert.Equal(6, properties.GetProperty("grammarCorrections").GetProperty("maxItems").GetInt32());
+        Assert.Equal(4, properties.GetProperty("unclearWordingSuggestions").GetProperty("maxItems").GetInt32());
+        foreach (var request in requests) request.Dispose();
     }
 
     [Fact]
