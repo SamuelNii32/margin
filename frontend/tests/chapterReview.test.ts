@@ -15,7 +15,7 @@ const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8
 
 const savedFeedback = {
   status: 'understood' as const, understandingFeedback: 'Saved feedback',
-  writing: { spelling: [], grammar: 'Clear.', unclearWording: [], isStructured: true },
+  writing: { spelling: [], grammar: 'Clear.', unclearWording: [], isStructured: true, availability: 'available' as const, grammarFeedbackAvailable: true },
   sourcePages: [1], explanation: null,
 }
 const reviewState = (feedbackCount: number, summaryFeedback: boolean, status: ChapterReview['status'] = 'inprogress'): ChapterReview => ({
@@ -61,7 +61,8 @@ test('generation and batch results stay strictly grounded and matched', () => {
   assert.match(service, /output\.Questions\.Count != 3/)
   assert.match(service, /Use every supplied paragraph as source coverage/)
   assert.match(service, /Review feedback did not match every submitted response/)
-  assert.match(service, /spelling_original_not_in_answer/)
+  assert.match(service, /answer\.Contains\(correction\.Original, StringComparison\.Ordinal\)/)
+  assert.match(service, /WritingFeedbackAvailability = availability/)
   assert.match(service, /unknown_source_paragraph_id/)
 })
 
@@ -138,6 +139,15 @@ test('structured writing feedback separates spelling grammar and uncertain wordi
   assert.match(feedback, /Writing feedback/)
   assert.match(styles, /text-decoration: underline wavy/)
   assert.match(styles, /review-inline-correction\.grammar/)
+})
+
+test('writing-feedback availability is explicit without inventing a no-error result or making a viewing request', () => {
+  assert.match(feedback, /Writing feedback was unavailable for this assessment/)
+  assert.match(feedback, /Some writing feedback was unavailable/)
+  assert.match(feedback, /grammarFeedbackAvailable/)
+  assert.doesNotMatch(feedback, /No grammar (?:errors|issues)/)
+  assert.doesNotMatch(feedback, /submitChapterReview|startChapterReview|fetch\(|api\./)
+  assert.match(styles, /review-writing-availability/)
 })
 
 test('revision drafts survive reload and remain isolated by account book and review', () => {

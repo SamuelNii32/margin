@@ -59,11 +59,7 @@ public sealed class ChapterReviewEndpointTests
     }
 
     [Theory]
-    [InlineData("missing_field", "missing_grammar_feedback")]
     [InlineData("invalid_status", "invalid_understanding_status")]
-    [InlineData("missing_spelling", "missing_spelling_corrections")]
-    [InlineData("missing_grammar_corrections", "missing_grammar_corrections")]
-    [InlineData("missing_unclear_wording", "missing_unclear_wording_suggestions")]
     [InlineData("empty_citations", "missing_source_paragraph_ids")]
     [InlineData("unknown_citation", "unknown_source_paragraph_id")]
     [InlineData("out_of_question_citation", "unknown_source_paragraph_id")]
@@ -91,8 +87,37 @@ public sealed class ChapterReviewEndpointTests
         Assert.Equal(1, factory.Ai.AssessmentCalls);
     }
 
+    [Theory]
+    [InlineData("missing_field", "unavailable", false)]
+    [InlineData("missing_spelling", "partial", true)]
+    [InlineData("missing_grammar_corrections", "partial", true)]
+    [InlineData("missing_unclear_wording", "partial", true)]
+    public async Task Legacy_optional_writing_feedback_omissions_preserve_valid_understanding(string mode, string availability, bool grammarAvailable)
+    {
+        using var factory = new ReviewApiFactory(mode);
+        var seeded = await factory.SeedAsync();
+        using var client = factory.CreateClient();
+        using var started = await client.PostAsJsonAsync($"/api/books/{seeded.BookId}/chapters/{seeded.ChapterId}/review/start",
+            new { requestId = Guid.NewGuid() }, TestContext.Current.CancellationToken);
+        started.EnsureSuccessStatusCode();
+        using var startedJson = JsonDocument.Parse(await started.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var reviewId = startedJson.RootElement.GetProperty("id").GetGuid();
+        var questionId = startedJson.RootElement.GetProperty("questions")[0].GetProperty("id").GetGuid();
+
+        using var response = await client.PostAsJsonAsync(
+            $"/api/books/{seeded.BookId}/chapters/{seeded.ChapterId}/review/{reviewId}/questions/{questionId}/submit",
+            new { text = "A submitted answer with valid understanding.", submissionId = Guid.NewGuid() }, TestContext.Current.CancellationToken);
+
+        response.EnsureSuccessStatusCode();
+        using var saved = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var writing = saved.RootElement.GetProperty("questions")[0].GetProperty("feedback").GetProperty("writing");
+        Assert.Equal(availability, writing.GetProperty("availability").GetString());
+        Assert.Equal(grammarAvailable, writing.GetProperty("grammarFeedbackAvailable").GetBoolean());
+        Assert.Equal(1, factory.Ai.AssessmentCalls);
+    }
+
     [Fact]
-    public async Task Legacy_invalid_revision_preserves_prior_feedback_and_retries_only_on_explicit_resubmit()
+    public async Task Legacy_revision_with_unavailable_writing_feedback_saves_valid_understanding_once()
     {
         using var factory = new ReviewApiFactory("revision_invalid_once");
         var seeded = await factory.SeedAsync();
@@ -110,9 +135,9 @@ public sealed class ChapterReviewEndpointTests
         var revisionId = Guid.NewGuid();
         const string revision = "The revised response adds a clearer explanation of progress.";
 
-        using var failed = await client.PostAsJsonAsync(path,
+        using var revised = await client.PostAsJsonAsync(path,
             new { text = revision, submissionId = revisionId }, TestContext.Current.CancellationToken);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.StatusCode);
+        revised.EnsureSuccessStatusCode();
         Assert.Equal(2, factory.Ai.AssessmentCalls);
         using (var reopened = await client.GetAsync(
             $"/api/books/{seeded.BookId}/chapters/{seeded.ChapterId}/review/{reviewId}", TestContext.Current.CancellationToken))
@@ -123,18 +148,18 @@ public sealed class ChapterReviewEndpointTests
         {
             var db = scope.ServiceProvider.GetRequiredService<MarginDbContext>();
             var question = await db.ChapterReviewQuestions.Include(x => x.Answers).SingleAsync(x => x.Id == questionId, TestContext.Current.CancellationToken);
-            Assert.Single(question.Answers);
-            Assert.Equal("The first saved response connects practice with progress.", question.Answers.Single().Response);
-            Assert.Equal(revision, question.DraftAnswer);
+            Assert.Equal(2, question.Answers.Count);
+            Assert.Equal(revision, question.Answers.OrderBy(x => x.Revision).Last().Response);
+            Assert.Null(question.DraftAnswer);
             Assert.Null(question.AssessmentAttemptId);
             Assert.Null(question.AssessmentInputHash);
             Assert.Null(question.AssessmentLeaseExpiresAt);
         }
 
-        using var retried = await client.PostAsJsonAsync(path,
+        using var duplicate = await client.PostAsJsonAsync(path,
             new { text = revision, submissionId = revisionId }, TestContext.Current.CancellationToken);
-        retried.EnsureSuccessStatusCode();
-        Assert.Equal(3, factory.Ai.AssessmentCalls);
+        duplicate.EnsureSuccessStatusCode();
+        Assert.Equal(2, factory.Ai.AssessmentCalls);
         await using var verifyScope = factory.Services.CreateAsyncScope();
         var verifyDb = verifyScope.ServiceProvider.GetRequiredService<MarginDbContext>();
         var saved = await verifyDb.ChapterReviewQuestions.Include(x => x.Answers).SingleAsync(x => x.Id == questionId, TestContext.Current.CancellationToken);

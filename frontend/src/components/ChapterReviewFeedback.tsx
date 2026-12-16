@@ -32,6 +32,8 @@ export function ChapterReviewFeedback({ submittedText, feedback, onPreviewPage, 
     : feedback?.status === 'partially_understood'
       ? { icon: '◐', label: 'Partially understood', className: 'partial' }
       : { icon: '!', label: 'Needs revision', className: 'needs-revision' }
+  const writingAvailability = feedback?.writing.availability ?? 'available'
+  const grammarFeedbackAvailable = feedback?.writing.grammarFeedbackAvailable ?? Boolean(feedback?.writing.grammar)
   return <div className="chapter-review-response">
     <section className="review-writing-card" aria-label="Your submitted response">
       <h3>You wrote</h3>
@@ -52,7 +54,9 @@ export function ChapterReviewFeedback({ submittedText, feedback, onPreviewPage, 
         <div className={`review-assessment ${outcome.className}`}><h4><span className="review-outcome-icon" aria-hidden="true">{outcome.icon}</span><span>Understanding · {outcome.label}</span></h4><p>{feedback.understandingFeedback}</p></div>
         {feedback.explanation ? <div className="review-feedback-explanation"><h4>Explanation of this feedback</h4><p>{feedback.explanation}</p></div> : onExplain && <button className="text-button review-explain-action" disabled={explaining} onClick={onExplain}>{explaining ? 'Explaining…' : 'Explain this feedback'}</button>}
         <div className="review-writing-feedback">
-          <section><h4>{feedback.writing.isStructured ? 'Grammar' : 'Writing feedback'}</h4><p>{feedback.writing.grammar}</p></section>
+          {writingAvailability === 'unavailable' && <p className="review-writing-availability" role="status">Writing feedback was unavailable for this assessment. Your understanding result and sources are still saved.</p>}
+          {writingAvailability === 'partial' && <p className="review-writing-availability" role="status">Some writing feedback was unavailable. The validated feedback is shown below.</p>}
+          {grammarFeedbackAvailable && feedback.writing.grammar && <section><h4>{feedback.writing.isStructured ? 'Grammar' : 'Writing feedback'}</h4><p>{feedback.writing.grammar}</p></section>}
           {feedback.writing.isStructured && feedback.writing.unclearWording.length > 0 && <section><h4>Unclear wording</h4><ul className="review-suggestion-list">{feedback.writing.unclearWording.map((item, index) => <li key={`${item.original}:${index}`}><p><strong>{item.original}</strong></p><p><span>Suggested interpretation: </span>{item.suggestion}</p></li>)}</ul></section>}
         </div>
         {feedback.sourcePages.length > 0 && <p className="review-source"><span>Source: </span>{feedback.sourcePages.map((page, index) => <Fragment key={page}>{index > 0 && <span className="review-source-separator" aria-hidden="true"> · </span>}<button className="source-page" onClick={() => onPreviewPage(page)} aria-label={`Preview original PDF page ${page}`}>PDF p. {page}</button></Fragment>)}</p>}

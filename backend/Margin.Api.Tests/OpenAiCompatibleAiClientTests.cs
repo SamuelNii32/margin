@@ -169,6 +169,8 @@ public sealed class OpenAiCompatibleAiClientTests
         Assert.Contains("answer guide to at most three concise sentences", generationPrompt);
         var assessmentPrompt = assessment.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
         Assert.Contains("Cite only supplied paragraph IDs", assessmentPrompt);
+        Assert.Contains("never invent a no-error statement", assessmentPrompt);
+        Assert.Contains("Prioritize useful corrections over exhaustive stylistic editing", assessmentPrompt);
 
         var schema = review.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
         Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
@@ -185,6 +187,7 @@ public sealed class OpenAiCompatibleAiClientTests
         var assessmentSchema = assessment.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
         Assert.Equal(new[] { "understandingStatus", "understandingFeedback", "grammarFeedback", "spellingCorrections", "grammarCorrections", "unclearWordingSuggestions", "sourceParagraphIds" },
             assessmentSchema.GetProperty("required").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal(new[] { "string", "null" }, assessmentSchema.GetProperty("properties").GetProperty("grammarFeedback").GetProperty("type").EnumerateArray().Select(x => x.GetString()));
         Assert.Equal(1, assessmentSchema.GetProperty("properties").GetProperty("sourceParagraphIds").GetProperty("minItems").GetInt32());
         Assert.All(logger.Messages, message => Assert.DoesNotContain("model= gpt-6-luna", message, StringComparison.Ordinal));
     }
@@ -225,11 +228,13 @@ public sealed class OpenAiCompatibleAiClientTests
         Assert.Contains("at most two concise sentences", prompt);
         Assert.Contains("at most six of each", prompt);
         Assert.Contains("at most four unclear-wording suggestions", prompt);
+        Assert.Contains("never invent a no-error statement", prompt);
         var properties = requests[0].RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema")
             .GetProperty("properties").GetProperty("results").GetProperty("items").GetProperty("properties");
         Assert.Equal(6, properties.GetProperty("spellingCorrections").GetProperty("maxItems").GetInt32());
         Assert.Equal(6, properties.GetProperty("grammarCorrections").GetProperty("maxItems").GetInt32());
         Assert.Equal(4, properties.GetProperty("unclearWordingSuggestions").GetProperty("maxItems").GetInt32());
+        Assert.Equal(new[] { "array", "null" }, properties.GetProperty("grammarCorrections").GetProperty("type").EnumerateArray().Select(x => x.GetString()));
         foreach (var request in requests) request.Dispose();
     }
 

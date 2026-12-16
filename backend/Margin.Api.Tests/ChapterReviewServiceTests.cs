@@ -210,6 +210,39 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Batch_save_recovery_preserves_unavailable_writing_state_without_another_provider_call()
+    {
+        var protection = new EphemeralDataProtectionProvider();
+        var ai = new OptionalWritingFeedbackAiClient("missing_grammar");
+        Guid reviewId; SubmitReviewBatchRequest request;
+        await using (var setup = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(setup, ai, protection, Options.Create(new AiOptions()), TimeProvider.System, NullLogger<ChapterReviewService>.Instance);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            reviewId = review!.Id; request = Batch(review);
+        }
+        var failingOptions = new DbContextOptionsBuilder<MarginDbContext>().UseSqlite(connection).AddInterceptors(new FailAnswerInsertInterceptor(3)).Options;
+        string token;
+        await using (var failing = new MarginDbContext(failingOptions))
+        {
+            var service = new ChapterReviewService(failing, ai, protection, Options.Create(new AiOptions()), TimeProvider.System, NullLogger<ChapterReviewService>.Instance);
+            var failed = await service.SubmitBatchAsync(owner, bookId, reviewId, request, TestContext.Current.CancellationToken);
+            Assert.Equal("review_batch_save_failed", failed!.BatchFailureCode);
+            token = failed.BatchRecoveryToken!;
+        }
+        Assert.Equal(1, ai.BatchCalls);
+
+        await using var recoveredDb = new MarginDbContext(options);
+        var resumed = new ChapterReviewService(recoveredDb, ai, protection, Options.Create(new AiOptions()), TimeProvider.System, NullLogger<ChapterReviewService>.Instance);
+        var recovered = await resumed.RetryBatchSaveAsync(owner, bookId, reviewId, token, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, ai.BatchCalls);
+        var recoveredFeedback = recovered!.Questions[0].Feedback!;
+        Assert.Equal("unavailable", recoveredFeedback.Writing.Availability);
+        Assert.False(recoveredFeedback.Writing.GrammarFeedbackAvailable);
+    }
+
+    [Fact]
     public async Task Feedback_explanation_is_account_scoped_cached_and_invalidated_by_revision()
     {
         var ai = new DeterministicTestAiClient();
@@ -455,6 +488,101 @@ public sealed class ChapterReviewServiceTests : IDisposable
         review.Questions.Select(q => new ReviewBatchResponseRequest("question", q.Id, $"Answer {q.Order} connects practice and progress clearly.", Guid.NewGuid()))
             .Append(new("summary", null, "The section connects practice and progress over time.", Guid.NewGuid())).ToArray());
 
+    [Theory]
+    [InlineData("missing_grammar")]
+    [InlineData("null_grammar")]
+    [InlineData("empty_grammar")]
+    public async Task Batch_saves_valid_understanding_when_grammar_feedback_is_unavailable(string mode)
+    {
+        var ai = new OptionalWritingFeedbackAiClient(mode);
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        var assessed = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, ai.BatchCalls);
+        Assert.Equal("completed", assessed!.Status);
+        var feedback = assessed.Questions[0].Feedback!;
+        Assert.Equal("understood", feedback.Status);
+        Assert.Equal("unavailable", feedback.Writing.Availability);
+        Assert.False(feedback.Writing.GrammarFeedbackAvailable);
+        Assert.Null(feedback.Writing.Grammar);
+    }
+
+    [Fact]
+    public async Task Batch_distinguishes_confirmed_no_writing_errors_from_unavailable_feedback()
+    {
+        var ai = new OptionalWritingFeedbackAiClient("no_errors");
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        var assessed = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+        var writing = assessed!.Questions[0].Feedback!.Writing;
+
+        Assert.Equal("available", writing.Availability);
+        Assert.True(writing.GrammarFeedbackAvailable);
+        Assert.Equal("No grammar issues found in this response.", writing.Grammar);
+    }
+
+    [Fact]
+    public async Task Batch_marks_null_optional_correction_collections_partial_without_losing_understanding()
+    {
+        var ai = new OptionalWritingFeedbackAiClient("null_corrections");
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        var assessed = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+        var feedback = assessed!.Questions[0].Feedback!;
+
+        Assert.Equal("understood", feedback.Status);
+        Assert.Equal("partial", feedback.Writing.Availability);
+        Assert.True(feedback.Writing.GrammarFeedbackAvailable);
+        Assert.Empty(feedback.Writing.Spelling);
+        Assert.Empty(feedback.Writing.GrammarCorrections);
+    }
+
+    [Fact]
+    public async Task Batch_omits_one_invalid_optional_correction_and_preserves_independently_valid_correction()
+    {
+        var ai = new OptionalWritingFeedbackAiClient("mixed_corrections");
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        var assessed = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+        var writing = assessed!.Questions[0].Feedback!.Writing;
+
+        Assert.Equal("partial", writing.Availability);
+        var correction = Assert.Single(writing.Spelling);
+        Assert.Equal("Answer", correction.Original);
+        Assert.Equal("answer", correction.Correction);
+        Assert.DoesNotContain(writing.Spelling, x => x.Original == "not in answer");
+    }
+
+    [Theory]
+    [InlineData("invalid_status")]
+    [InlineData("missing_understanding")]
+    [InlineData("invalid_citation")]
+    [InlineData("cross_item_citation")]
+    public async Task Batch_still_rejects_invalid_essential_assessment_atomically(string mode)
+    {
+        var ai = new OptionalWritingFeedbackAiClient(mode);
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken));
+        var reopened = await service.GetAsync(owner, bookId, review!.Id, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, ai.BatchCalls);
+        Assert.All(reopened!.Questions, question => Assert.Null(question.SubmittedText));
+        Assert.Null(reopened.Summary.SubmittedText);
+        Assert.NotEqual("completed", reopened.Status);
+    }
+
     [Fact]
     public async Task Multiple_revisions_are_assessed_once_while_unchanged_items_are_not_reassessed()
     {
@@ -487,7 +615,7 @@ public sealed class ChapterReviewServiceTests : IDisposable
         Assert.Equal(0, revised.Questions[2].Revision);
         Assert.Equal(1, revised.Summary.Revision);
         Assert.Equal("nonconcious", revised.Questions[0].Feedback!.Writing.Spelling.Single().Original);
-        Assert.Equal("nonconscious", revised.Questions[0].Feedback.Writing.Spelling.Single().Correction);
+        Assert.Equal("nonconscious", revised.Questions[0].Feedback!.Writing.Spelling.Single().Correction);
         Assert.Contains("may mean", revised.Questions[1].Feedback!.Writing.UnclearWording.Single().Suggestion, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(revised.UpdatedAt, duplicate!.UpdatedAt);
 
@@ -550,9 +678,9 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("spelling", "spelling_original_not_in_answer")]
-    [InlineData("grammar", "grammar_original_not_in_answer")]
-    public async Task Malformed_revision_writing_correction_is_rejected_atomically_and_preserves_previous_feedback(string category, string reason)
+    [InlineData("spelling")]
+    [InlineData("grammar")]
+    public async Task Malformed_optional_revision_correction_is_omitted_while_valid_understanding_saves(string category)
     {
         var initialAi = new DeterministicTestAiClient();
         Guid reviewId; Guid questionId; string original;
@@ -567,15 +695,18 @@ public sealed class ChapterReviewServiceTests : IDisposable
         await using var db = new MarginDbContext(options);
         var resumed = new ChapterReviewService(db, malformedAi, TimeProvider.System);
 
-        var rejected = await Assert.ThrowsAsync<ReviewAssessmentValidationException>(() => resumed.SubmitBatchAsync(owner, bookId, reviewId,
+        var revised = await resumed.SubmitBatchAsync(owner, bookId, reviewId,
             new(Guid.NewGuid(), [new("question", questionId, "A valid changed response about practice and progress.", Guid.NewGuid(), 0)]),
-            TestContext.Current.CancellationToken));
+            TestContext.Current.CancellationToken);
         var reopened = await resumed.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, malformedAi.BatchCalls);
-        Assert.Equal(reason, rejected.Reason);
-        Assert.Equal(original, reopened!.Questions[0].SubmittedText);
-        Assert.Equal(0, reopened.Questions[0].Revision);
+        Assert.NotEqual(original, reopened!.Questions[0].SubmittedText);
+        Assert.Equal(1, reopened.Questions[0].Revision);
+        var revisedFeedback = reopened.Questions[0].Feedback!;
+        Assert.Equal("partial", revisedFeedback.Writing.Availability);
+        Assert.Empty(category == "grammar" ? revisedFeedback.Writing.GrammarCorrections : revisedFeedback.Writing.Spelling);
+        Assert.Equal(revised!.UpdatedAt, reopened.UpdatedAt);
     }
 
     [Fact]
@@ -609,7 +740,7 @@ public sealed class ChapterReviewServiceTests : IDisposable
     [Theory]
     [InlineData("normalized")]
     [InlineData("swapped")]
-    public async Task Batch_revision_rejects_non_verbatim_or_cross_item_unclear_wording_without_losing_drafts_or_feedback(string mode)
+    public async Task Batch_revision_omits_non_verbatim_or_cross_item_wording_without_rejecting_valid_understanding(string mode)
     {
         var initialAi = new DeterministicTestAiClient();
         Guid reviewId; Guid firstId; Guid secondId; string firstSaved; string secondSaved; string firstFeedback; string secondFeedback;
@@ -636,20 +767,19 @@ public sealed class ChapterReviewServiceTests : IDisposable
             new("question", secondId, secondRevision, Guid.NewGuid(), 0)
         ]);
 
-        var rejected = await Assert.ThrowsAsync<ReviewAssessmentValidationException>(() => serviceUnderTest.SubmitBatchAsync(
-            owner, bookId, reviewId, request, TestContext.Current.CancellationToken));
+        await serviceUnderTest.SubmitBatchAsync(owner, bookId, reviewId, request, TestContext.Current.CancellationToken);
         var reopened = await serviceUnderTest.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
 
-        Assert.Equal("unclear_wording_original_not_in_answer", rejected.Reason);
         Assert.Equal(1, ai.BatchCalls);
-        Assert.Equal(firstSaved, reopened!.Questions[0].SubmittedText);
-        Assert.Equal(secondSaved, reopened.Questions[1].SubmittedText);
-        Assert.Equal(firstFeedback, reopened.Questions[0].Feedback!.UnderstandingFeedback);
-        Assert.Equal(secondFeedback, reopened.Questions[1].Feedback!.UnderstandingFeedback);
-        Assert.Equal(firstRevision, reopened.Questions[0].Draft);
-        Assert.Equal(secondRevision, reopened.Questions[1].Draft);
-        Assert.Equal(0, reopened.Questions[0].Revision);
-        Assert.Equal(0, reopened.Questions[1].Revision);
+        Assert.Equal(firstRevision, reopened!.Questions[0].SubmittedText);
+        Assert.Equal(secondRevision, reopened.Questions[1].SubmittedText);
+        var firstRevisedFeedback = reopened.Questions[0].Feedback!;
+        Assert.Empty(firstRevisedFeedback.Writing.UnclearWording);
+        Assert.Equal("partial", firstRevisedFeedback.Writing.Availability);
+        Assert.Null(reopened.Questions[0].Draft);
+        Assert.Null(reopened.Questions[1].Draft);
+        Assert.Equal(1, reopened.Questions[0].Revision);
+        Assert.Equal(1, reopened.Questions[1].Revision);
         var saved = await db.ChapterReviews.AsNoTracking().SingleAsync(x => x.Id == reviewId, TestContext.Current.CancellationToken);
         Assert.Null(saved.BatchAssessmentAttemptId);
         Assert.Null(saved.BatchAssessmentInputHash);
@@ -1318,6 +1448,47 @@ public sealed class ChapterReviewServiceTests : IDisposable
                 .Select(x => JsonSerializer.Deserialize<Dictionary<string, object?>>(x.GetRawText())!).ToArray();
             results[0][category == "grammar" ? "grammarCorrections" : "spellingCorrections"] = new[] { new { original = "not in the submitted answer", correction = "replacement", explanation = "A test correction.", startOffset = 0, endOffset = 27 } };
             return JsonSerializer.Serialize(new { results });
+        }
+    }
+
+    private sealed class OptionalWritingFeedbackAiClient(string mode) : IAiClient
+    {
+        private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+        private readonly DeterministicTestAiClient inner = new();
+        public int BatchCalls { get; private set; }
+        public bool IsConfigured => true; public string ProviderLabel => "test"; public string Model => "test";
+        public async Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            var raw = await inner.CompleteStructuredAsync(operation, input, cancellationToken);
+            if (operation != "chapter_review_assessment_batch") return raw;
+            BatchCalls++;
+            var output = JsonSerializer.Deserialize<ChapterReviewBatchAssessmentOutput>(raw, WebJson)!;
+            var results = output.Results.ToArray();
+            results[0] = mode switch
+            {
+                "missing_grammar" => results[0] with { GrammarFeedback = null! },
+                "null_grammar" => results[0] with { GrammarFeedback = null! },
+                "empty_grammar" => results[0] with { GrammarFeedback = " " },
+                "no_errors" => results[0] with { GrammarFeedback = "No grammar issues found in this response.", SpellingCorrections = [], GrammarCorrections = [], UnclearWordingSuggestions = [] },
+                "null_corrections" => results[0] with { SpellingCorrections = null!, GrammarCorrections = null, UnclearWordingSuggestions = null! },
+                "mixed_corrections" => results[0] with { SpellingCorrections =
+                    [
+                        new("Answer", "answer", "Use lowercase when this word continues a sentence.", 0, 6),
+                        new("not in answer", "replacement", "This quote is invalid.", 0, 13)
+                    ] },
+                "invalid_status" => results[0] with { UnderstandingStatus = "mostly_correct" },
+                "missing_understanding" => results[0] with { UnderstandingFeedback = " " },
+                "invalid_citation" => results[0] with { SourceParagraphIds = [Guid.NewGuid()] },
+                "cross_item_citation" => results[0] with { SourceParagraphIds = results[1].SourceParagraphIds },
+                _ => throw new ArgumentOutOfRangeException(nameof(mode))
+            };
+            if (mode == "missing_grammar")
+            {
+                var dictionaries = results.Select(result => JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(result, WebJson), WebJson)!).ToArray();
+                dictionaries[0].Remove("grammarFeedback");
+                return JsonSerializer.Serialize(new { results = dictionaries }, WebJson);
+            }
+            return JsonSerializer.Serialize(new ChapterReviewBatchAssessmentOutput(results), WebJson);
         }
     }
 

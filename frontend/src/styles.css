@@ -354,6 +354,7 @@ h1 { font: 700 clamp(36px, 5.5vw, 58px)/1.08 var(--serif); letter-spacing: -.035
 .review-writing-feedback > section { display: grid; gap: 7px; padding: 13px 0; border-bottom: 1px solid var(--line); }
 .review-writing-feedback > section:last-child { border-bottom: 0; }
 .review-writing-feedback h4, .review-writing-feedback p { margin: 0; }
+.review-writing-feedback .review-writing-availability { margin: 0; padding: 12px 0; color: var(--muted); font-size: 14px; line-height: 1.45; border-bottom: 1px solid var(--line); }
 .review-correction-list, .review-suggestion-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .review-correction-list li { display: grid; gap: 5px; padding-block: 4px; overflow-wrap: anywhere; }
 .review-suggestion-list li { display: grid; gap: 3px; }

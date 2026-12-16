@@ -83,9 +83,11 @@ export interface ChapterReviewFeedback {
   writing: {
     spelling: ChapterReviewWritingCorrection[]
     grammarCorrections?: ChapterReviewWritingCorrection[]
-    grammar: string
+    grammar: string | null
     unclearWording: { original: string; suggestion: string }[]
     isStructured: boolean
+    availability: 'available' | 'partial' | 'unavailable'
+    grammarFeedbackAvailable: boolean
   }
   sourcePages: number[]
   explanation: string | null
