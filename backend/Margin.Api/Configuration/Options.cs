@@ -31,6 +31,11 @@ public sealed class SupabaseAuthOptions
     public string? JwtSecret { get; set; }
     public string? OpenIdConfigurationUrl { get; set; }
     public Guid AllowedUserId { get; set; }
+    public Guid[] AllowedUserIds { get; set; } = [];
+
+    public bool HasAllowedUsers => AllowedUserId != Guid.Empty || AllowedUserIds.Any(id => id != Guid.Empty);
+    public bool IsAllowedUser(Guid userId) => userId != Guid.Empty
+        && (userId == AllowedUserId || AllowedUserIds.Contains(userId));
 }
 
 public sealed class SupabaseStorageOptions

@@ -5,9 +5,10 @@ import { Library } from './components/Library'
 import { Reader } from './components/Reader'
 import { VocabularyNotes } from './components/VocabularyNotes'
 import { ChapterReview } from './components/ChapterReview'
-import { findPositionChapter, resumeTarget } from './readingProgress'
+import { findPositionChapter, migrateLegacyStoredProgress, readStoredProgress, resumeTarget } from './readingProgress'
+import { clearReadingPositionSync } from './readingPositionSync'
 import type { BookDetail } from './types'
-import { authRequired, initializeAuth, signOut, subscribeAuth, type AuthStatus } from './auth'
+import { authRequired, initializeAuth, migrateLegacyBookDeviceState, signOut, subscribeAuth, type AuthStatus } from './auth'
 import { SignIn } from './components/SignIn'
 import { routeFromLocation, routeUrl, type AppRoute } from './navigation'
 
@@ -33,24 +34,29 @@ function BookDestination({ route, navigate, accountId }: DestinationProps & { ac
   useEffect(() => {
     let active = true
     setBook(undefined); setError('')
-    void getBook(route.bookId).then(value => { if (active) setBook(value) }).catch(reason => {
+    void getBook(route.bookId).then(value => {
+      if (!active) return
+      migrateLegacyBookDeviceState(accountId, value.id)
+      migrateLegacyStoredProgress(accountId, value.id)
+      setBook(value)
+    }).catch(reason => {
       if (!active) return
       setError(reason instanceof ApiError && reason.status === 404
         ? 'This book or saved destination is no longer available.'
         : reason instanceof Error ? reason.message : 'This destination could not be opened.')
     })
     return () => { active = false }
-  }, [route.bookId])
+  }, [accountId, route.bookId])
 
   if (error) return <DestinationState route={route} navigate={navigate} message={error} />
   if (!book) return <DestinationState route={route} navigate={navigate} message={route.name === 'review' ? 'Opening chapter review…' : 'Opening your reading place…'} />
   const routedChapter = book.chapters.find(item => item.id === route.chapterId)
-  const resolvedResume = route.name === 'reader' && route.intent === 'continue' ? resumeTarget(book) : undefined
+  const resolvedResume = route.name === 'reader' && route.intent === 'continue' ? resumeTarget(book, readStoredProgress(accountId, book.id)) : undefined
   const chapter = resolvedResume?.chapter ?? routedChapter
   if (!chapter) return <DestinationState route={route} navigate={navigate} message="This chapter is no longer in the saved contents." />
 
   if (route.name === 'reader') {
-    return <Reader book={book} chapter={chapter} intent={route.intent}
+    return <Reader accountId={accountId} book={book} chapter={chapter} intent={route.intent}
       onBack={() => navigate({ name: 'book', bookId: book.id })}
       onRequiredReview={(chapterId) => navigate({ name: 'review', bookId: book.id, chapterId })}
       onUseServerPosition={(position) => {
@@ -108,20 +114,22 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
+  useEffect(() => () => { if (accountId) clearReadingPositionSync(accountId) }, [accountId])
+
   if (authStatus === 'loading') return <main className="shell auth-shell"><section className="auth-card"><p>Restoring your private session…</p></section></main>
   if (authStatus === 'unavailable') return <main className="shell auth-shell"><section className="auth-card"><h1>Can’t verify sign-in</h1><p>{authMessage}</p><button className="primary" onClick={() => { setAuthStatus('loading'); void initializeAuth().then(snapshot => { setAuthMessage(snapshot.message ?? ''); setAuthStatus(snapshot.status) }) }}>Try again</button></section></main>
   if (authStatus === 'signedOut') return <SignIn onSignedIn={() => { explicitSignOut.current = false; setAuthStatus('authenticated') }} />
 
   if (route.name === 'book') {
-    return <BookOverview bookId={route.bookId} onBack={() => navigate({ name: 'library' })}
+    return <BookOverview key={accountId} accountId={accountId} bookId={route.bookId} onBack={() => navigate({ name: 'library' })}
       onRead={(book, chapter, intent) => navigate({ name: 'reader', bookId: book.id, chapterId: chapter.id, intent })}
       onVocabulary={() => navigate({ name: 'vocabulary', bookId: route.bookId })} />
   }
-  if (route.name === 'reader' || route.name === 'review') return <BookDestination route={route} navigate={navigate} accountId={accountId} />
-  if (route.name === 'vocabulary') return <VocabularyNotes bookId={route.bookId} onBack={() => navigate(route.returnChapterId
+  if (route.name === 'reader' || route.name === 'review') return <BookDestination key={accountId} route={route} navigate={navigate} accountId={accountId} />
+  if (route.name === 'vocabulary') return <VocabularyNotes key={accountId} accountId={accountId} bookId={route.bookId} onBack={() => navigate(route.returnChapterId
     ? { name: 'reader', bookId: route.bookId, chapterId: route.returnChapterId, intent: 'continue' }
     : { name: 'book', bookId: route.bookId })} />
-  return <Library onOpen={(bookId) => navigate({ name: 'book', bookId })} onSignOut={authRequired ? async () => {
+  return <Library key={accountId} onOpen={(bookId) => navigate({ name: 'book', bookId })} onSignOut={authRequired ? async () => {
     explicitSignOut.current = true
     navigate({ name: 'library' }, true)
     setAuthStatus('signedOut')

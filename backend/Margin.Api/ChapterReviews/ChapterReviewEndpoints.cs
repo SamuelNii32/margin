@@ -10,6 +10,20 @@ public static class ChapterReviewEndpoints
     public static IEndpointRouteBuilder MapChapterReviewEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/books/{bookId:guid}/chapters/{chapterId:guid}/review");
+        group.AddEndpointFilter(async (context, next) =>
+        {
+            var route = context.HttpContext.Request.RouteValues;
+            if (!Guid.TryParse(route["reviewId"]?.ToString(), out var reviewId)) return await next(context);
+            if (!Guid.TryParse(route["bookId"]?.ToString(), out var bookId)
+                || !Guid.TryParse(route["chapterId"]?.ToString(), out var chapterId)) return Results.NotFound();
+            var services = context.HttpContext.RequestServices;
+            var user = services.GetRequiredService<ICurrentUser>();
+            var db = services.GetRequiredService<MarginDbContext>();
+            var belongs = await db.ChapterReviews.AsNoTracking().AnyAsync(review => review.Id == reviewId
+                && review.OwnerId == user.UserId && review.BookId == bookId && review.ChapterSnapshotId == chapterId,
+                context.HttpContext.RequestAborted);
+            return belongs ? await next(context) : Results.NotFound();
+        });
         group.MapPost("/start", Start);
         group.MapGet("/{reviewId:guid}", Get);
         group.MapPost("/{reviewId:guid}/retry", Retry);

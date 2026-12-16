@@ -6,6 +6,7 @@ using Margin.Api.Ai;
 using Margin.Api.Data;
 using Margin.Api.Domain;
 using Margin.Api.Identity;
+using Margin.Api.Vocabulary;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
@@ -203,6 +204,7 @@ public sealed class VocabularyEndpointTests
         Assert.Equal("enough available money", result.GetProperty("explanation").GetProperty("contextualMeaning").GetString());
         var token = result.GetProperty("recoveryToken").GetString();
 
+        await Assert.ThrowsAsync<ArgumentException>(() => factory.RetrySaveAsAsync(Guid.NewGuid(), seeded.BookId, token!));
         using var retryResponse = await client.PostAsJsonAsync($"/api/books/{seeded.BookId}/vocabulary-explanations/retry-save",
             new { recoveryToken = token }, TestContext.Current.CancellationToken);
         var saved = await retryResponse.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: TestContext.Current.CancellationToken);
@@ -358,6 +360,11 @@ public sealed class VocabularyEndpointTests
 
         public async Task<Guid> AttemptIdAsync(Guid id) { await using var scope = Services.CreateAsyncScope(); return await scope.ServiceProvider.GetRequiredService<MarginDbContext>().VocabularyNotes.Where(x => x.Id == id).Select(x => x.AttemptId).SingleAsync(); }
         public async Task<int> VocabularyCountAsync(Guid bookId) { await using var scope = Services.CreateAsyncScope(); return await scope.ServiceProvider.GetRequiredService<MarginDbContext>().VocabularyNotes.CountAsync(x => x.BookId == bookId); }
+        public async Task RetrySaveAsAsync(Guid ownerId, Guid bookId, string token)
+        {
+            await using var scope = Services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<VocabularyService>().RetrySaveAsync(ownerId, bookId, token, TestContext.Current.CancellationToken);
+        }
         public async Task WaitForReservationAsync(Guid bookId) { for (var i = 0; i < 100; i++) { if (await VocabularyCountAsync(bookId) > 0) return; await Task.Delay(10); } throw new TimeoutException(); }
         public async Task DeleteBookAsync(Guid bookId) { await using var scope = Services.CreateAsyncScope(); await scope.ServiceProvider.GetRequiredService<MarginDbContext>().Books.Where(x => x.Id == bookId).ExecuteDeleteAsync(); }
 

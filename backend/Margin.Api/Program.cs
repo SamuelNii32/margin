@@ -30,8 +30,8 @@ var supabaseStorageOptions = builder.Configuration.GetSection(SupabaseStorageOpt
 var corsOrigins = CorsConfiguration.GetAllowedOrigins(builder.Configuration);
 if (!builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing"))
 {
-    if (authOptions.AllowedUserId == Guid.Empty || string.IsNullOrWhiteSpace(authOptions.Issuer) || (string.IsNullOrWhiteSpace(authOptions.JwtSecret) && string.IsNullOrWhiteSpace(authOptions.OpenIdConfigurationUrl)))
-        throw new InvalidOperationException("Production requires SupabaseAuth:Issuer, SupabaseAuth:AllowedUserId, and either SupabaseAuth:JwtSecret or SupabaseAuth:OpenIdConfigurationUrl.");
+    if (!authOptions.HasAllowedUsers || string.IsNullOrWhiteSpace(authOptions.Issuer) || (string.IsNullOrWhiteSpace(authOptions.JwtSecret) && string.IsNullOrWhiteSpace(authOptions.OpenIdConfigurationUrl)))
+        throw new InvalidOperationException("Production requires SupabaseAuth:Issuer, at least one SupabaseAuth allowed user ID, and either SupabaseAuth:JwtSecret or SupabaseAuth:OpenIdConfigurationUrl.");
     if (!string.Equals(storageOptions.Provider, "Supabase", StringComparison.OrdinalIgnoreCase))
         throw new InvalidOperationException("Production requires DocumentStorage:Provider=Supabase.");
     if (!Uri.TryCreate(supabaseStorageOptions.Url, UriKind.Absolute, out _)
@@ -123,7 +123,7 @@ if (!app.Environment.IsDevelopment() && !app.Environment.IsEnvironment("Testing"
             return;
         }
         if (context.Request.Path.StartsWithSegments("/api") && context.User.Identity?.IsAuthenticated == true
-            && (!Guid.TryParse(context.User.FindFirst("sub")?.Value, out var subject) || subject != authOptions.AllowedUserId))
+            && (!Guid.TryParse(context.User.FindFirst("sub")?.Value, out var subject) || !authOptions.IsAllowedUser(subject)))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;

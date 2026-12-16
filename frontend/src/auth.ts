@@ -47,7 +47,7 @@ const legacySubject = (token: string | null) => {
   } catch { return undefined }
 }
 
-const migrateLegacyDeviceState = (userId: string) => {
+function migrateLegacyDeviceState(userId: string) {
   const writingPrefix = 'margin:vocabulary-writing:'
   const practicePrefix = 'margin:vocabulary-practice:'
   for (let index = 0; index < window.localStorage.length; index += 1) {
@@ -64,6 +64,27 @@ const migrateLegacyDeviceState = (userId: string) => {
       if (window.localStorage.getItem(next) === null) window.localStorage.setItem(next, window.localStorage.getItem(key) ?? '')
       window.localStorage.removeItem(key); index -= 1
     }
+  }
+}
+
+export function migrateLegacyBookDeviceState(userId: string, bookId: string) {
+  const legacyWritingPrefix = `margin:vocabulary-writing:${bookId}:`
+  const accountWritingPrefix = `margin:vocabulary-writing:${userId}:${bookId}:`
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+    if (!key?.startsWith(legacyWritingPrefix)) continue
+    const suffix = key.slice(legacyWritingPrefix.length)
+    if (suffix.split(':').length !== 2) continue
+    const next = `${accountWritingPrefix}${suffix}`
+    if (window.localStorage.getItem(next) === null) window.localStorage.setItem(next, window.localStorage.getItem(key) ?? '')
+    window.localStorage.removeItem(key); index -= 1
+  }
+  const legacyPracticeKey = `margin:vocabulary-practice:${bookId}`
+  const practice = window.localStorage.getItem(legacyPracticeKey)
+  if (practice !== null) {
+    const next = `margin:vocabulary-practice:${userId}:${bookId}`
+    if (window.localStorage.getItem(next) === null) window.localStorage.setItem(next, practice)
+    window.localStorage.removeItem(legacyPracticeKey)
   }
 }
 

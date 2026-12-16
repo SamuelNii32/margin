@@ -67,7 +67,7 @@ Do not put provider credentials, hosted database strings, or other secrets in `a
 
 The authoritative Render release runbook is [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md). `render.yaml`, the root `Dockerfile`, and `.dockerignore` define the approved Render deployment. Azure files remain under `deploy/azure/` for historical reference, and their GitHub workflows are permanently skipped. `deploy/Build-Release.ps1` still creates tested, checksummed application and idempotent migration artifacts without deploying anything.
 
-Production uses Supabase email/password sessions in the browser and validates the bearer JWT in the ASP.NET API. Public registration is not exposed by Margin; create or invite the one account in the Supabase dashboard. The API compares the verified `sub` claim with the configured owner UUID, so no request body or query parameter can choose an owner.
+Production uses Supabase email/password sessions in the browser and validates the bearer JWT in the ASP.NET API. Public registration is not exposed by Margin; create invited accounts in the Supabase dashboard and explicitly add their UIDs to the API allowlist. `SupabaseAuth:AllowedUserId` remains the backwards-compatible owner setting, while `SupabaseAuth:AllowedUserIds` adds invited users. The API derives ownership only from the verified `sub` claim, so no request body or query parameter can choose an owner. Each allowed account has a separate library and can access only rows and private PDF objects owned by that UID.
 
 Margin does not use Supabase's database REST or GraphQL Data API. The browser Supabase client is Auth-only; all application-table access goes from the ASP.NET API directly to PostgreSQL through EF Core/Npgsql. Private Storage uses the separate server-side Storage API. Keep the Supabase Data API disabled and do not grant `anon`, `authenticated`, or `service_role` direct privileges on Margin-owned tables. A future migration that creates a PostgreSQL function in `public` must explicitly revoke its privileges from browser/Data API roles; do not globally alter function defaults because that could affect Supabase-managed schemas.
 
@@ -81,6 +81,7 @@ dotnet user-secrets set "SupabaseAuth:JwtSecret" "<supabase-jwt-secret>" --proje
 # For projects using asymmetric signing, use the project's OpenID Connect discovery URL instead of JwtSecret:
 dotnet user-secrets set "SupabaseAuth:OpenIdConfigurationUrl" "https://<project-ref>.supabase.co/auth/v1/.well-known/openid-configuration" --project backend\Margin.Api
 dotnet user-secrets set "SupabaseAuth:AllowedUserId" "<your-auth-user-uuid>" --project backend\Margin.Api
+dotnet user-secrets set "SupabaseAuth:AllowedUserIds:0" "<friend-auth-user-uuid>" --project backend\Margin.Api
 dotnet user-secrets set "DocumentStorage:Provider" "Supabase" --project backend\Margin.Api
 dotnet user-secrets set "SupabaseStorage:Url" "https://<project-ref>.supabase.co" --project backend\Margin.Api
 dotnet user-secrets set "SupabaseStorage:Bucket" "private-pdfs" --project backend\Margin.Api

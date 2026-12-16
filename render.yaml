@@ -60,6 +60,8 @@ services:
         sync: false
       - key: SupabaseAuth__AllowedUserId
         sync: false
+      - key: SupabaseAuth__AllowedUserIds__0
+        sync: false
       - key: SupabaseStorage__Url
         sync: false
       - key: SupabaseStorage__ServiceRoleKey

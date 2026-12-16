@@ -5,10 +5,10 @@ import { nextUnanswered, practiceCounts } from '../vocabularyPracticeState'
 import { completeWrittenDraft as completeDraft, readWrittenDraft as readDraft, saveWrittenDraft, writtenDraftStorageKey } from '../writtenPracticeDrafts'
 import { WrittenFeedback } from './WrittenFeedback'
 import { WrittenPracticeResults } from './WrittenPracticeResults'
-import { getAuthAccountScope } from '../auth'
+import { migrateLegacyBookDeviceState } from '../auth'
 
 const PdfPreview = lazy(() => import('./PdfPreview'))
-interface Props { bookId: string; onBack: () => void }
+interface Props { accountId: string; bookId: string; onBack: () => void }
 type PracticeView = 'notes' | 'setup' | 'exercise' | 'written' | 'results'
 
 const selectedWritten = (session: VocabularyPracticeSession) => session.items.filter(item => item.writtenOrder !== null).sort((a, b) => (a.writtenOrder ?? 0) - (b.writtenOrder ?? 0))
@@ -21,8 +21,7 @@ const viewForSession = (session: VocabularyPracticeSession): PracticeView => ses
     ? session.status === 'completed' ? 'results' : 'exercise'
     : nextUnanswered(session.items) ? 'exercise' : session.status === 'completed' ? 'results' : session.writtenStartedAt ? 'written' : 'results'
 
-export function VocabularyNotes({ bookId, onBack }: Props) {
-  const accountId = getAuthAccountScope() ?? 'signed-out'
+export function VocabularyNotes({ accountId, bookId, onBack }: Props) {
   const readWrittenDraft = (sessionId: string, itemId: string) => readDraft(localStorage, accountId, bookId, sessionId, itemId)
   const savedPracticeKey = practiceStorageKey(accountId, bookId)
   const [book, setBook] = useState<BookDetail>()
@@ -64,12 +63,16 @@ export function VocabularyNotes({ bookId, onBack }: Props) {
   useEffect(() => {
     let active = true
     Promise.all([getBook(bookId), getVocabularyNotes(bookId)]).then(([nextBook, nextNotes]) => {
-      if (active) { setBook(nextBook); setNotes(nextNotes) }
+      if (active) {
+        migrateLegacyBookDeviceState(accountId, bookId)
+        setBook(nextBook); setNotes(nextNotes)
+      }
     }).catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load vocabulary notes.') })
     return () => { active = false }
-  }, [bookId])
+  }, [accountId, bookId])
 
   useEffect(() => {
+    if (!book) return
     const sessionId = localStorage.getItem(savedPracticeKey)
     if (!sessionId) return
     let active = true
@@ -90,7 +93,7 @@ export function VocabularyNotes({ bookId, onBack }: Props) {
       if (active) setError('The saved practice session could not be reopened.')
     }).finally(() => { if (active) setPracticeLoading(false) })
     return () => { active = false }
-  }, [bookId, savedPracticeKey])
+  }, [book?.id, bookId, savedPracticeKey])
 
   const writtenItems = practice ? selectedWritten(practice) : []
   const currentWrittenItem = practice && practice.writtenStartedAt

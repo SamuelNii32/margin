@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readLegacyStoredProgress, requiresChapterReview, resumeTarget, startChapter } from '../src/readingProgress.ts'
+import { migrateLegacyStoredProgress, progressKey, readLegacyStoredProgress, readStoredProgress, requiresChapterReview, resumeTarget, startChapter, writeStoredProgress } from '../src/readingProgress.ts'
 import type { BookDetail, Chapter, ReadingPosition } from '../src/types.ts'
 
 const chapter = (id: string, title: string, kind: Chapter['kind'], start: number, end: number): Chapter => ({
@@ -86,6 +86,38 @@ test('legacy local progress remains available for paragraph-location migration',
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
   } })
-  values.set('margin:position:legacy', JSON.stringify({ paragraphId: 'stable-legacy-id', textOffset: 12, updatedAt: '2026-10-17T12:03:00Z' }))
-  assert.deepEqual(readLegacyStoredProgress('legacy')?.position, { paragraphId: 'stable-legacy-id', textOffset: 12, updatedAt: '2026-10-17T12:03:00Z' })
+  values.set('margin:position:owner:legacy', JSON.stringify({ paragraphId: 'stable-legacy-id', textOffset: 12, updatedAt: '2026-10-17T12:03:00Z' }))
+  assert.deepEqual(readLegacyStoredProgress('owner', 'legacy')?.position, { paragraphId: 'stable-legacy-id', textOffset: 12, updatedAt: '2026-10-17T12:03:00Z' })
+})
+
+test('device reading progress is isolated by account even for the same book route', () => {
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  } })
+  const ownerProgress = { position: position('owner-place', 4), serverUpdatedAt: '2026-10-17T12:00:00Z' }
+  const friendProgress = { position: position('friend-place', 9), serverUpdatedAt: '2026-10-17T12:00:00Z' }
+  writeStoredProgress('owner-account', 'shared-route', ownerProgress)
+  writeStoredProgress('friend-account', 'shared-route', friendProgress)
+
+  assert.notEqual(progressKey('owner-account', 'shared-route'), progressKey('friend-account', 'shared-route'))
+  assert.equal(readStoredProgress('owner-account', 'shared-route')?.position.paragraphId, 'owner-place')
+  assert.equal(readStoredProgress('friend-account', 'shared-route')?.position.paragraphId, 'friend-place')
+})
+
+test('legacy unscoped progress is attributed only after an owned book is opened', () => {
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  } })
+  values.set('margin:position:owned-book', JSON.stringify({ position: position('legacy-place', 3) }))
+
+  migrateLegacyStoredProgress('confirmed-owner', 'owned-book')
+
+  assert.equal(values.has('margin:position:owned-book'), false)
+  assert.equal(readStoredProgress('confirmed-owner', 'owned-book')?.position.paragraphId, 'legacy-place')
+  assert.equal(readStoredProgress('different-account', 'owned-book'), undefined)
 })

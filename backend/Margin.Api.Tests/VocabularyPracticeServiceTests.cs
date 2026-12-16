@@ -396,6 +396,7 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
         var session = await service.StartAsync(owner, bookId, new(null, 10, Guid.NewGuid(), "quickQuiz"), TestContext.Current.CancellationToken);
         Assert.Equal("couldntSave", session!.QuizGenerationStatus); Assert.NotNull(session.QuizRecoveryToken); Assert.Equal(1, ai.Calls);
 
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RetryQuizSaveAsync(Guid.NewGuid(), bookId, session.QuizRecoveryToken!, TestContext.Current.CancellationToken));
         var saved = await service.RetryQuizSaveAsync(owner, bookId, session.QuizRecoveryToken!, TestContext.Current.CancellationToken);
         Assert.Equal("ready", saved!.QuizGenerationStatus); Assert.All(saved.Items, item => Assert.Equal(4, item.Choices.Count));
         Assert.Equal(1, ai.Calls);
@@ -485,6 +486,7 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
         Assert.Equal("couldntSave", recovery.Status); Assert.NotNull(recovery.RecoveryToken);
         Assert.True(recovery.MeaningUnderstood); Assert.True(recovery.UsageCorrect); Assert.Equal(1, ai.Calls);
 
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RetryWrittenSaveAsync(Guid.NewGuid(), bookId, recovery.RecoveryToken!, TestContext.Current.CancellationToken));
         var saved = await service.RetryWrittenSaveAsync(owner, bookId, recovery.RecoveryToken!, TestContext.Current.CancellationToken);
         Assert.Equal("ready", saved!.Items.Single(x => x.Id == item.Id).WrittenAttempts.Single().Status);
         Assert.Equal(1, ai.Calls);
@@ -581,6 +583,7 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
         Assert.NotNull(couldNotSave.WrittenBatchRecoveryToken);
         Assert.Equal(1, ai.Calls);
 
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RetryWrittenBatchSaveAsync(Guid.NewGuid(), bookId, couldNotSave.WrittenBatchRecoveryToken!, TestContext.Current.CancellationToken));
         var saved = await service.RetryWrittenBatchSaveAsync(owner, bookId, couldNotSave.WrittenBatchRecoveryToken!, TestContext.Current.CancellationToken);
         Assert.Equal("ready", saved!.WrittenBatchStatus);
         Assert.All(saved.Items, item => Assert.Equal("ready", Assert.Single(item.WrittenAttempts).Status));

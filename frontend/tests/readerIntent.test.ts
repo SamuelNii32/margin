@@ -11,12 +11,12 @@ test('overview exposes explicit start, continue, and chapter intents', () => {
   assert.match(overview, /onRead\(book, resume\.chapter, 'continue', resume\.position\)/)
   assert.match(overview, /onRead\(book, start, 'start'\)/)
   assert.match(overview, /onRead\(book, chapter, 'chapter'\)/)
-  assert.match(overview, /readLegacyStoredProgress\(bookId\)[\s\S]*getParagraphLocation\(bookId, legacy\.position\.paragraphId\)[\s\S]*readingOrder: location\.readingOrder/)
+  assert.match(overview, /readLegacyStoredProgress\(accountId, bookId\)[\s\S]*getParagraphLocation\(bookId, legacy\.position\.paragraphId\)[\s\S]*readingOrder: location\.readingOrder/)
 })
 
 test('reader restores a valid server or device continue position', () => {
   assert.match(reader, /intent === 'continue' \? resolveResumePosition\(result\.position, stored\)\?\.position : undefined/)
-  assert.match(app, /resolvedResume = route\.name === 'reader' && route\.intent === 'continue' \? resumeTarget\(book\)/)
+  assert.match(app, /resolvedResume = route\.name === 'reader' && route\.intent === 'continue' \? resumeTarget\(book, readStoredProgress\(accountId, book\.id\)\)/)
   assert.match(app, /const chapter = resolvedResume\?\.chapter \?\? routedChapter/)
   assert.match(reader, /result\.paragraphs\.some\(paragraph => paragraph\.id === requested\.paragraphId/)
   assert.doesNotMatch(reader, /const position = result\.position \?\? local/)
@@ -61,6 +61,7 @@ test('a server conflict is retained locally and requires an explicit choice', ()
 })
 
 test('reader mounts wait for prior same-tab saves before loading a new section', () => {
+  assert.match(reader, /readingPositionSyncFor\(accountId\)/)
   assert.match(reader, /readingPositionSync\.wait\(book\.id\)\.then\(\(\) => getReader/)
   assert.match(reader, /readingPositionSync\.save\(book\.id, saving\.paragraphId/)
   assert.match(reader, /readingPositionSync\.resolve\(book\.id, local\.paragraphId/)

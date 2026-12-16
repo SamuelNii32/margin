@@ -23,7 +23,8 @@ export function ChapterReview({ book, chapter, accountId, onBack, onContents, on
   const [tooLarge, setTooLarge] = useState(false)
   const ids = useRef(new ChapterReviewSubmissionIds())
   const submitting = useRef(false)
-  const positionKey = `margin:chapter-review-position:${book.id}:${chapter.id}`
+  const positionKey = `margin:chapter-review-position:${accountId}:${book.id}:${chapter.id}`
+  const legacyPositionKey = `margin:chapter-review-position:${book.id}:${chapter.id}`
   const navigation = <nav className="review-navigation" aria-label="Chapter review navigation"><button className="text-button" onClick={onContents}>Back to contents</button><button className="text-button" onClick={onBack}>Back to reading</button></nav>
 
   const itemKey = (value: Review, itemIndex: number) => itemIndex < value.questions.length ? value.questions[itemIndex].id : 'summary'
@@ -56,7 +57,13 @@ export function ChapterReview({ book, chapter, accountId, onBack, onContents, on
     void startChapterReview(book.id, chapter.id, crypto.randomUUID()).then(value => {
       if (!active) return
       let stored: number | undefined
-      try { const candidate = Number(sessionStorage.getItem(positionKey)); if (Number.isInteger(candidate)) stored = candidate } catch { /* optional */ }
+      try {
+        const current = sessionStorage.getItem(positionKey)
+        const legacy = current === null ? sessionStorage.getItem(legacyPositionKey) : null
+        const candidate = Number(current ?? legacy)
+        if ((current !== null || legacy !== null) && Number.isInteger(candidate)) stored = candidate
+        if (legacy !== null) { sessionStorage.setItem(positionKey, legacy); sessionStorage.removeItem(legacyPositionKey) }
+      } catch { /* optional */ }
       const interaction = resolveChapterReviewInteraction(value, stored)
       select(value, interaction.draftIndex); restoreRevisionDrafts(value)
     }).catch(reason => { if (active) { setTooLarge(reason instanceof Error && 'code' in reason && (reason as { code?: string }).code === 'review_section_too_large'); setError(reason instanceof Error ? reason.message : 'Could not prepare this review.') } }).finally(() => active && setBusy(false))

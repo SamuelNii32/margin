@@ -42,7 +42,7 @@ public sealed class AuthenticatedCurrentUser(IHttpContextAccessor accessor, IOpt
         if (principal?.Identity?.IsAuthenticated != true)
             throw new UnauthorizedAccessException("A valid Supabase session is required.");
         var subject = principal.FindFirst("sub")?.Value;
-        if (!Guid.TryParse(subject, out var id) || id == Guid.Empty || id != options.AllowedUserId)
+        if (!Guid.TryParse(subject, out var id) || !options.IsAllowedUser(id))
             throw new UnauthorizedAccessException("This account is not authorized for this private Margin instance.");
         return id;
     }

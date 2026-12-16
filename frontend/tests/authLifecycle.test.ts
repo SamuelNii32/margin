@@ -104,3 +104,13 @@ test('confirmed sign-out removes protected screens while sign-in preserves the r
   assert.match(appSource, /routeFromLocation\(window\.location\.pathname, window\.location\.search\)/)
   assert.doesNotMatch(appSource, /window\.location\.href|access_token=/)
 })
+
+test('account changes remount protected screens and clear account-bound reading sync state', () => {
+  assert.match(appSource, /<BookOverview key=\{accountId\}/)
+  assert.match(appSource, /<BookDestination key=\{accountId\}/)
+  assert.match(appSource, /<VocabularyNotes key=\{accountId\}/)
+  assert.match(appSource, /<Library key=\{accountId\}/)
+  assert.doesNotMatch(authSource, /if \(session\) migrateLegacyDeviceState\(session\.user\.id\)/)
+  assert.match(appSource, /migrateLegacyBookDeviceState\(accountId, value\.id\)/)
+  assert.match(appSource, /clearReadingPositionSync\(accountId\)/)
+})

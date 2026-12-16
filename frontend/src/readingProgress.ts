@@ -20,19 +20,27 @@ export function requiresChapterReview(chapter: Chapter) {
   return chapter.kind === 'chapter' && !chapter.isFrontMatter && !introductionTitle.test(chapter.title.trim())
 }
 
-export function progressKey(bookId: string) { return `margin:position:${bookId}` }
+export function progressKey(accountId: string, bookId: string) { return `margin:position:${accountId}:${bookId}` }
 
-export function readStoredProgress(bookId: string): StoredReadingProgress | undefined {
+export function migrateLegacyStoredProgress(accountId: string, bookId: string) {
+  const legacyKey = `margin:position:${bookId}`
+  const nextKey = progressKey(accountId, bookId)
+  const legacy = localStorage.getItem(legacyKey)
+  if (legacy !== null && localStorage.getItem(nextKey) === null) localStorage.setItem(nextKey, legacy)
+  if (legacy !== null) localStorage.removeItem(legacyKey)
+}
+
+export function readStoredProgress(accountId: string, bookId: string): StoredReadingProgress | undefined {
   try {
-    const raw = JSON.parse(localStorage.getItem(progressKey(bookId)) ?? '') as StoredReadingProgress | ReadingPosition
+    const raw = JSON.parse(localStorage.getItem(progressKey(accountId, bookId)) ?? '') as StoredReadingProgress | ReadingPosition
     const progress = 'position' in raw ? raw : { position: raw }
     return validPosition(progress.position) ? progress : undefined
   } catch { return undefined }
 }
 
-export function readLegacyStoredProgress(bookId: string): LegacyStoredReadingProgress | undefined {
+export function readLegacyStoredProgress(accountId: string, bookId: string): LegacyStoredReadingProgress | undefined {
   try {
-    const raw = JSON.parse(localStorage.getItem(progressKey(bookId)) ?? '') as Record<string, unknown>
+    const raw = JSON.parse(localStorage.getItem(progressKey(accountId, bookId)) ?? '') as Record<string, unknown>
     const wrapped = raw && typeof raw === 'object' && 'position' in raw
     const candidate = (wrapped ? raw.position : raw) as Record<string, unknown>
     if (!candidate || Number.isInteger(candidate.readingOrder)) return undefined
@@ -45,8 +53,8 @@ export function readLegacyStoredProgress(bookId: string): LegacyStoredReadingPro
   } catch { return undefined }
 }
 
-export function writeStoredProgress(bookId: string, progress: StoredReadingProgress) {
-  localStorage.setItem(progressKey(bookId), JSON.stringify(progress))
+export function writeStoredProgress(accountId: string, bookId: string, progress: StoredReadingProgress) {
+  localStorage.setItem(progressKey(accountId, bookId), JSON.stringify(progress))
 }
 
 export function findPositionChapter(book: BookDetail, position?: ReadingPosition) {
@@ -61,7 +69,7 @@ export function startChapter(book: BookDetail) {
     ?? book.chapters[0]
 }
 
-export function resumeTarget(book: BookDetail, stored = readStoredProgress(book.id)): ResumeTarget | undefined {
+export function resumeTarget(book: BookDetail, stored?: StoredReadingProgress): ResumeTarget | undefined {
   const resolved = resolveResumePosition(book.position, stored)
   const chapter = findPositionChapter(book, resolved?.position)
   return resolved && chapter ? { chapter, ...resolved } : undefined

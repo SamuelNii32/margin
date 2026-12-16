@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { getBook, getChapterCandidates, getParagraphLocation, getParagraphs, getReadingSectionProposal, replaceChapters, useContinuousReading } from '../api'
 import { contentsUiCopy } from '../contentsUi'
-import { readLegacyStoredProgress, resumeTarget, startChapter, writeStoredProgress } from '../readingProgress'
+import { migrateLegacyBookDeviceState } from '../auth'
+import { migrateLegacyStoredProgress, readLegacyStoredProgress, readStoredProgress, resumeTarget, startChapter, writeStoredProgress } from '../readingProgress'
 import type { BookDetail, Chapter, ChapterCandidate, Paragraph, ParagraphPage, ReadingIntent, ReadingPosition, ReadingSectionKind, ReadingSectionProposal } from '../types'
 
 const PdfPreview = lazy(() => import('./PdfPreview'))
 
-interface Props { bookId: string; onBack: () => void; onRead: (book: BookDetail, chapter: Chapter, intent: ReadingIntent, position?: ReadingPosition) => void; onVocabulary: () => void }
+interface Props { bookId: string; accountId: string; onBack: () => void; onRead: (book: BookDetail, chapter: Chapter, intent: ReadingIntent, position?: ReadingPosition) => void; onVocabulary: () => void }
 interface Boundary { title: string; startParagraphId: string; readingOrder: number; startPage: number; kind: ReadingSectionKind; hierarchyLevel: number }
 interface ContentsGroup<T> { label?: string; section?: T; entries: T[] }
 type DraftMode = 'edit' | 'redetect' | 'sections' | null
@@ -62,7 +63,7 @@ function groupContents<T extends { kind: ReadingSectionKind; title: string; pare
   return groups
 }
 
-export function BookOverview({ bookId, onBack, onRead, onVocabulary }: Props) {
+export function BookOverview({ bookId, accountId, onBack, onRead, onVocabulary }: Props) {
   const [book, setBook] = useState<BookDetail | null>(null)
   const [candidates, setCandidates] = useState<ChapterCandidate[]>([])
   const [editing, setEditing] = useState(false)
@@ -92,19 +93,21 @@ export function BookOverview({ bookId, onBack, onRead, onVocabulary }: Props) {
     let active = true
     setBook(null); setEditing(false); setAdjusting(false); setCandidates([]); setBoundaries([]); setDraftInitialized(false); setCandidatesLoaded(false); setDraftMode(null); setCandidateLoadFailed(false); setConfirmingContinuous(false); setSwitchingContinuous(false); setContinuousFailed(false); setShowDetectExplanation(false); setSectionProposal([]); setLoadingSections(false); setError('')
     void getBook(bookId).then(async result => {
-      const legacy = readLegacyStoredProgress(bookId)
+      migrateLegacyBookDeviceState(accountId, bookId)
+      migrateLegacyStoredProgress(accountId, bookId)
+      const legacy = readLegacyStoredProgress(accountId, bookId)
       if (legacy) {
         try {
           const location = await getParagraphLocation(bookId, legacy.position.paragraphId)
           if (legacy.position.textOffset <= location.textLength) {
-            writeStoredProgress(bookId, { ...legacy, position: { ...legacy.position, readingOrder: location.readingOrder } })
+            writeStoredProgress(accountId, bookId, { ...legacy, position: { ...legacy.position, readingOrder: location.readingOrder } })
           }
         } catch { /* Keep an unresolved local draft intact if its paragraph cannot be resolved. */ }
       }
       if (active) setBook(result)
     }).catch(reason => { if (active) setError(reason.message) })
     return () => { active = false }
-  }, [bookId])
+  }, [accountId, bookId])
 
   const sortedBoundaries = useMemo(() => [...boundaries].sort((a, b) => a.readingOrder - b.readingOrder), [boundaries])
 
@@ -237,7 +240,7 @@ export function BookOverview({ bookId, onBack, onRead, onVocabulary }: Props) {
     && candidates.every(item => !item.recommended || item.suggestedKind !== 'chapter')
     && learningChapterCount === 0
   const start = startChapter(book)
-  const resume = resumeTarget(book)
+  const resume = resumeTarget(book, readStoredProgress(accountId, book.id))
   const savedOriginLabel = book.contentsOrigin === 'appCreated'
     ? 'Margin-created reading sections — not the author’s chapters'
     : book.contentsOrigin === 'manual' ? 'Manually arranged contents'

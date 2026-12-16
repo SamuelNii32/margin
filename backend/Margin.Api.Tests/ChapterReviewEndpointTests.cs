@@ -18,6 +18,24 @@ namespace Margin.Api.Tests;
 
 public sealed class ChapterReviewEndpointTests
 {
+    [Fact]
+    public async Task Existing_review_routes_reject_a_mismatched_chapter_id()
+    {
+        using var factory = new ReviewApiFactory();
+        var seeded = await factory.SeedAsync();
+        using var client = factory.CreateClient();
+        using var started = await client.PostAsJsonAsync($"/api/books/{seeded.BookId}/chapters/{seeded.ChapterId}/review/start",
+            new { requestId = Guid.NewGuid() }, TestContext.Current.CancellationToken);
+        started.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(await started.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var reviewId = json.RootElement.GetProperty("id").GetGuid();
+
+        using var response = await client.GetAsync(
+            $"/api/books/{seeded.BookId}/chapters/{Guid.NewGuid()}/review/{reviewId}", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
     [Theory]
     [InlineData("question")]
     [InlineData("summary")]

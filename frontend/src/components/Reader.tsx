@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ApiError, explainVocabulary, getReader, getVocabularyLookup, retryVocabularyGeneration, retryVocabularySave } from '../api'
 import { hasUnsyncedChanges, readStoredProgress, requiresChapterReview, resolveResumePosition, writeStoredProgress } from '../readingProgress'
-import { readingPositionSync } from '../readingPositionSync'
+import { readingPositionSyncFor } from '../readingPositionSync'
 import { rangeFromTextOffsets, selectionAnchor } from '../selectionAnchor'
 import { positionSelectionAction, selectionActionPresentation, vocabularyPresentation } from '../selectionPosition'
 import { readingPlaceCueDuration, readingPlaceCueParts } from '../readingPlaceCue'
@@ -18,6 +18,7 @@ type SelectionActionPresentation = ReturnType<typeof selectionActionPresentation
 type LayoutAnchor = { paragraphId: string; startOffset: number; endOffset: number; viewportTop: number }
 
 interface ReaderProps {
+  accountId: string
   book: BookDetail
   chapter: Chapter
   intent: ReadingIntent
@@ -28,7 +29,8 @@ interface ReaderProps {
   onOpenVocabulary: (position?: ReadingPosition) => void
 }
 
-export function Reader({ book, chapter, intent, onBack, onRequiredReview, onReview, onUseServerPosition, onOpenVocabulary }: ReaderProps) {
+export function Reader({ accountId, book, chapter, intent, onBack, onRequiredReview, onReview, onUseServerPosition, onOpenVocabulary }: ReaderProps) {
+  const readingPositionSync = readingPositionSyncFor(accountId)
   const [data, setData] = useState<ReaderData | null>(null)
   const [loadError, setLoadError] = useState('')
   const [requiredReview, setRequiredReview] = useState<{ id: string; title?: string }>()
@@ -213,7 +215,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     setData(null); setLoadError(''); setRequiredReview(undefined); setSaveState('Saved'); setConflict(undefined)
     void readingPositionSync.wait(book.id).then(() => getReader(book.id, chapter.id)).then(result => {
       if (!active) return
-      const stored = readStoredProgress(book.id)
+      const stored = readStoredProgress(accountId, book.id)
       serverPosition.current = result.position
       draftPosition.current = stored?.position
       const selfAuthoredServer = readingPositionSync.recognizes(book.id, result.position)
@@ -223,7 +225,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       conflictPosition.current = initialConflict
       setConflict(initialConflict)
       if (initialConflict && stored) {
-        writeStoredProgress(book.id, { ...stored, conflict: initialConflict })
+        writeStoredProgress(accountId, book.id, { ...stored, conflict: initialConflict })
         setSaveState('Progress conflict')
       }
       const requested = intent === 'continue' ? resolveResumePosition(result.position, stored)?.position : undefined
@@ -242,7 +244,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       setLoadError(reason instanceof Error ? reason.message : 'Could not open this section.')
     })
     return () => { active = false; window.clearTimeout(saveTimer.current); window.clearTimeout(readingPlaceCueTimer.current) }
-  }, [book.id, chapter.id, intent])
+  }, [accountId, book.id, chapter.id, intent])
 
   useEffect(() => {
     if (!data) return
@@ -279,7 +281,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
 
   const stagePosition = (position: ReadingPosition) => {
     draftPosition.current = position
-    writeStoredProgress(book.id, { position, serverUpdatedAt: serverPosition.current?.updatedAt, conflict: conflictPosition.current })
+    writeStoredProgress(accountId, book.id, { position, serverUpdatedAt: serverPosition.current?.updatedAt, conflict: conflictPosition.current })
   }
 
   const flushDraft = async () => {
@@ -293,17 +295,17 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
       serverPosition.current = saved
       if (draftPosition.current === saving) {
         draftPosition.current = saved
-        const stored = readStoredProgress(book.id)
+        const stored = readStoredProgress(accountId, book.id)
         const storageStillMatches = !stored || (stored.position.paragraphId === saving.paragraphId
           && stored.position.textOffset === saving.textOffset && stored.position.updatedAt === saving.updatedAt)
-        if (storageStillMatches) writeStoredProgress(book.id, { position: saved, serverUpdatedAt: saved.updatedAt })
+        if (storageStillMatches) writeStoredProgress(accountId, book.id, { position: saved, serverUpdatedAt: saved.updatedAt })
         setSaveState('Saved')
       } else flushNewerDraft = true
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409 && reason.current) {
         conflictPosition.current = reason.current
         setConflict(reason.current)
-        writeStoredProgress(book.id, { position: draftPosition.current ?? saving, serverUpdatedAt: serverPosition.current?.updatedAt, conflict: reason.current })
+        writeStoredProgress(accountId, book.id, { position: draftPosition.current ?? saving, serverUpdatedAt: serverPosition.current?.updatedAt, conflict: reason.current })
         setSaveState('Progress conflict')
       } else { setSaveState('Couldn’t sync'); flushNewerDraft = draftPosition.current !== saving }
     } finally {
@@ -418,12 +420,12 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
     try {
       const saved = await readingPositionSync.resolve(book.id, local.paragraphId, local.textOffset, remote.updatedAt)
       serverPosition.current = saved; draftPosition.current = saved; conflictPosition.current = undefined
-      writeStoredProgress(book.id, { position: saved, serverUpdatedAt: saved.updatedAt })
+      writeStoredProgress(accountId, book.id, { position: saved, serverUpdatedAt: saved.updatedAt })
       setConflict(undefined); setSaveState('Saved')
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409 && reason.current) {
         conflictPosition.current = reason.current; setConflict(reason.current)
-        writeStoredProgress(book.id, { position: local, serverUpdatedAt: remote.updatedAt, conflict: reason.current })
+        writeStoredProgress(accountId, book.id, { position: local, serverUpdatedAt: remote.updatedAt, conflict: reason.current })
         setSaveState('Progress conflict')
       } else setSaveState('Couldn’t sync')
     }
@@ -432,7 +434,7 @@ export function Reader({ book, chapter, intent, onBack, onRequiredReview, onRevi
   const useServerProgress = () => {
     const remote = conflictPosition.current
     if (!remote) return
-    writeStoredProgress(book.id, { position: remote, serverUpdatedAt: remote.updatedAt })
+    writeStoredProgress(accountId, book.id, { position: remote, serverUpdatedAt: remote.updatedAt })
     readingPositionSync.adopt(book.id, remote)
     serverPosition.current = remote; draftPosition.current = remote; conflictPosition.current = undefined
     setConflict(undefined); setSaveState('Saved'); onUseServerPosition(remote)

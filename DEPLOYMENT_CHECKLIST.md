@@ -73,7 +73,8 @@ The API receives the static site's Render hostname through `Cors__Origins__0`. M
 | `ConnectionStrings__Margin` | yes | Supabase PostgreSQL connection with TLS; direct or session-pooler connection suitable for a long-lived server |
 | `SupabaseAuth__Issuer` | no | Project Auth issuer ending `/auth/v1` |
 | `SupabaseAuth__OpenIdConfigurationUrl` | no | Verified discovery document ending `/.well-known/openid-configuration` |
-| `SupabaseAuth__AllowedUserId` | sensitive identifier | Single owner's Supabase User UID |
+| `SupabaseAuth__AllowedUserId` | sensitive identifier | Existing owner's Supabase User UID; retained for backwards compatibility |
+| `SupabaseAuth__AllowedUserIds__0` | sensitive identifier | Invited friend's Supabase User UID; additional entries use `__1`, `__2`, and so on |
 | `SupabaseStorage__Url` | no | Supabase project URL |
 | `SupabaseStorage__ServiceRoleKey` | **yes** | Server-only service-role key |
 | `Ai__ChatCompletionsEndpoint` | no | Existing compatible chat-completions endpoint |
@@ -87,6 +88,28 @@ Optional AI overrides such as `Ai__ReasoningEffort`, `Ai__TimeoutSeconds`, and `
 `ASPNETCORE_ENVIRONMENT`, `PORT`, `ASPNETCORE_FORWARDEDHEADERS_ENABLED`, `Database__ApplyMigrationsOnStartup`, `DataProtection__KeysPath`, `DocumentStorage__Provider`, `SupabaseAuth__Audience`, `SupabaseStorage__Bucket`, `Ai__ProviderLabel`, `Ai__DailyCallLimit`, `Ai__ChapterReviewGenerationMaxOutputTokens`, `Ai__ChapterReviewGenerationTimeoutSeconds`, `Ai__ChapterReviewAssessmentBatchMaxOutputTokens`, `Ai__ChapterReviewAssessmentBatchReasoningEffort`, `Ai__ChapterReviewAssessmentBatchTimeoutSeconds`, `Ai__ChapterReviewFeedbackExplanationMaxOutputTokens`, `Ai__ChapterReviewFeedbackExplanationTimeoutSeconds`, `AllowedHosts`, and `Cors__Origins__0`.
 
 Review `Ai__DailyCallLimit=100` against the intended spending budget before the first paid provider smoke test. The cap is stored in PostgreSQL and counts actual provider attempts.
+
+### Invite-only two-account access
+
+Margin accepts only verified Supabase users whose UID appears in the explicit server allowlist. Keep the existing owner in `SupabaseAuth__AllowedUserId`; add the friend as `SupabaseAuth__AllowedUserIds__0`. Do not remove the owner setting and do not enable public signup. A valid Supabase session from any other UID is rejected with 403 before application endpoints run.
+
+To create the friend's usable email/password account without exposing a signup route:
+
+1. In the Supabase project, open **Authentication → Users → Add user**.
+2. Margin currently has email/password sign-in but no invite-password setup screen. Use **Create new user**, enter the friend's email and a strong temporary password, and leave the email confirmed only if you have verified the address out of band. Send the temporary password through a separate secure channel. If using **Send invitation** instead, first add a trusted password-setup/recovery route to the Supabase redirect allowlist; Margin does not currently provide that setup screen.
+3. Open the created user in **Authentication → Users** and copy its **UID**. Do not copy a token or password.
+4. In Render, open **margin-api → Environment**. Keep `SupabaseAuth__AllowedUserId=<OWNER_UID>` and set `SupabaseAuth__AllowedUserIds__0=<FRIEND_UID>`.
+5. Save the environment change, then rebuild/redeploy `margin-api` only after authorization. The frontend has no per-user secret and needs no invite-specific variable; deploy its account-isolation changes as part of the same release.
+
+The friend starts with an empty private library. Existing owner books, PDFs, vocabulary, practice, reviews, and progress stay under the existing owner UID and require no copy or migration. Storage remains private and object keys retain the owner-UID prefix. The frontend keys device drafts and reading state by account and remounts protected screens on account changes.
+
+Cost/rate-limit scope is intentionally unchanged:
+
+- `Ai__DailyCallLimit=100` is one shared UTC provider-call cap for the whole Margin deployment, not 100 calls per user.
+- Provider account spend/rate limits and Supabase project Auth/email limits are shared infrastructure limits.
+- AI reservations, idempotency, cached results, drafts, and Data Protection recovery payloads remain tied to the owning account and resource.
+
+The browser still uses Supabase only for Auth. Keep **Integrations → Data API → Enable Data API** off, the hardened no-browser-role grants/RLS state unchanged, and `private-pdfs` private. No permissive RLS policy is needed for the friend because all Margin table access continues through the authenticated ASP.NET API and direct PostgreSQL connection.
 
 ### Frontend — enter in Render
 
