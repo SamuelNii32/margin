@@ -115,6 +115,74 @@ public sealed class ChapterReviewServiceTests : IDisposable
             .OrderBy(x => x.Revision).FirstAsync(TestContext.Current.CancellationToken)).Response);
     }
 
+    [Fact]
+    public async Task Missing_or_invalid_offsets_anchor_only_an_exact_unique_match_and_revisions_use_their_own_text()
+    {
+        var ai = new MissingOffsetWritingAiClient();
+        await using var db = new MarginDbContext(options);
+        var service = new ChapterReviewService(db, ai, TimeProvider.System);
+        var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var unique = "A Unicode \U0001F4A1 example shows which makes bad habit to do in the sentence.";
+        var repeated = "One bad habit and another bad habit appear in this response.";
+        var overlapping = "The redesign cut offs unnecessary time in this example.";
+        var request = Batch(review!) with
+        {
+            Responses = Batch(review!).Responses.Select((item, index) => index switch
+            {
+                0 => item with { Text = unique },
+                1 => item with { Text = repeated },
+                2 => item with { Text = overlapping },
+                _ => item
+            }).ToArray()
+        };
+
+        review = await service.SubmitBatchAsync(owner, bookId, review.Id, request, TestContext.Current.CancellationToken);
+
+        var uniqueCorrection = Assert.Single(review!.Questions[0].Feedback!.Writing.GrammarCorrections);
+        Assert.Equal(unique.IndexOf("which makes bad habit to do", StringComparison.Ordinal), uniqueCorrection.StartOffset);
+        Assert.Equal(uniqueCorrection.StartOffset + uniqueCorrection.Original.Length, uniqueCorrection.EndOffset);
+        var ambiguousCorrection = Assert.Single(review.Questions[1].Feedback!.Writing.GrammarCorrections);
+        Assert.Null(ambiguousCorrection.StartOffset);
+        Assert.Null(ambiguousCorrection.EndOffset);
+        Assert.NotNull(Assert.Single(review.Questions[2].Feedback!.Writing.Spelling).StartOffset);
+        Assert.NotNull(Assert.Single(review.Questions[2].Feedback.Writing.GrammarCorrections).StartOffset);
+        var initial = await db.ChapterReviewAnswers.SingleAsync(x => x.QuestionId == review.Questions[0].Id, TestContext.Current.CancellationToken);
+        var initialWriting = JsonSerializer.Deserialize<ReviewWritingCorrections>(initial.WritingCorrectionsJson!, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var calls = ai.BatchCalls;
+
+        // Historical structured feedback may have been saved before deterministic anchoring existed.
+        // Derive its display anchor during reads without mutating the persisted assessment or calling AI.
+        initial.WritingCorrectionsJson = JsonSerializer.Serialize(initialWriting with
+        {
+            Grammar = initialWriting.Grammar!.Select(x => x with { StartOffset = null, EndOffset = null }).ToArray()
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        db.ChangeTracker.Clear();
+        var reopened = await service.GetAsync(owner, bookId, review.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(calls, ai.BatchCalls);
+        Assert.DoesNotContain(db.ChangeTracker.Entries(), entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted);
+        var reopenedCorrection = Assert.Single(reopened!.Questions[0].Feedback!.Writing.GrammarCorrections);
+        Assert.Equal(unique.IndexOf(reopenedCorrection.Original, StringComparison.Ordinal), reopenedCorrection.StartOffset);
+        var unchangedStored = await db.ChapterReviewAnswers.AsNoTracking().SingleAsync(x => x.QuestionId == review.Questions[0].Id, TestContext.Current.CancellationToken);
+        var unchangedCorrection = JsonSerializer.Deserialize<ReviewWritingCorrections>(unchangedStored.WritingCorrectionsJson!, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Grammar!.Single();
+        Assert.Null(unchangedCorrection.StartOffset);
+        Assert.Null(unchangedCorrection.EndOffset);
+
+        var revisedText = "After rereading, \U0001F4A1 which makes bad habit to do remains the phrase to revise.";
+        var revision = new SubmitReviewBatchRequest(Guid.NewGuid(),
+            [new("question", reopened.Questions[0].Id, revisedText, Guid.NewGuid(), reopened.Questions[0].Revision)]);
+        var revised = await service.SubmitBatchAsync(owner, bookId, review.Id, revision, TestContext.Current.CancellationToken);
+
+        Assert.Equal(calls + 1, ai.BatchCalls);
+        var revisedCorrection = Assert.Single(revised!.Questions[0].Feedback!.Writing.GrammarCorrections);
+        Assert.Equal(revisedText.IndexOf("which makes bad habit to do", StringComparison.Ordinal), revisedCorrection.StartOffset);
+        Assert.NotEqual(initialWriting.Grammar!.Single().StartOffset, revisedCorrection.StartOffset);
+        var saved = await db.ChapterReviewAnswers.Where(x => x.QuestionId == review.Questions[0].Id).OrderBy(x => x.Revision).ToArrayAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(2, saved.Length);
+        Assert.Equal(unique, saved[0].Response);
+        Assert.Equal(revisedText, saved[1].Response);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1487,6 +1555,49 @@ public sealed class ChapterReviewServiceTests : IDisposable
                 var dictionaries = results.Select(result => JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(result, WebJson), WebJson)!).ToArray();
                 dictionaries[0].Remove("grammarFeedback");
                 return JsonSerializer.Serialize(new { results = dictionaries }, WebJson);
+            }
+            return JsonSerializer.Serialize(new ChapterReviewBatchAssessmentOutput(results), WebJson);
+        }
+    }
+
+    private sealed class MissingOffsetWritingAiClient : IAiClient
+    {
+        private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+        private readonly DeterministicTestAiClient inner = new();
+        public int BatchCalls { get; private set; }
+        public bool IsConfigured => true; public string ProviderLabel => "test"; public string Model => "test";
+        public async Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            var raw = await inner.CompleteStructuredAsync(operation, input, cancellationToken);
+            if (operation != "chapter_review_assessment_batch") return raw;
+            BatchCalls++;
+            var request = Assert.IsType<ChapterReviewBatchAssessmentInput>(input);
+            var output = JsonSerializer.Deserialize<ChapterReviewBatchAssessmentOutput>(raw, WebJson)!;
+            var results = output.Results.ToArray();
+            for (var index = 0; index < results.Length; index++)
+            {
+                var answer = request.Responses[index].Answer;
+                if (answer.Contains("which makes bad habit to do", StringComparison.Ordinal))
+                    results[index] = results[index] with
+                    {
+                        GrammarCorrections =
+                        [
+                            answer.StartsWith("After rereading", StringComparison.Ordinal)
+                                ? new("which makes bad habit to do", "which makes a bad habit easier to do", "Add the article and clarify the relationship.", 0, 27)
+                                : new("which makes bad habit to do", "which makes a bad habit easier to do", "Add the article and clarify the relationship.")
+                        ]
+                    };
+                else if (answer.Split("bad habit", StringSplitOptions.None).Length - 1 == 2)
+                    results[index] = results[index] with
+                    {
+                        GrammarCorrections = [new("bad habit", "a revised phrase", "This repeated phrase is intentionally ambiguous in the fixture.")]
+                    };
+                else if (answer.Contains("cut offs", StringComparison.Ordinal))
+                    results[index] = results[index] with
+                    {
+                        SpellingCorrections = [new("offs", "out", "This overlaps the larger grammar correction.")],
+                        GrammarCorrections = [new("cut offs", "cuts out", "Use the correct verb phrase.")]
+                    };
             }
             return JsonSerializer.Serialize(new ChapterReviewBatchAssessmentOutput(results), WebJson);
         }

@@ -902,16 +902,34 @@ public sealed class ChapterReviewService
         static bool ValidCorrection(string original, string correction, string? explanation) =>
             !string.IsNullOrWhiteSpace(original) && !string.IsNullOrWhiteSpace(correction) && !string.IsNullOrWhiteSpace(explanation)
             && original.Length <= 160 && correction.Length <= 200 && explanation.Length <= 300;
-        static ReviewSpellingCorrection AnchorSpellingOrFallback(ReviewSpellingCorrection correction, string text) =>
-            HasExactAnchor(text, correction.Original, correction.StartOffset, correction.EndOffset) ? correction : correction with { StartOffset = null, EndOffset = null };
-        static ReviewGrammarCorrection AnchorGrammarOrFallback(ReviewGrammarCorrection correction, string text) =>
-            HasExactAnchor(text, correction.Original, correction.StartOffset, correction.EndOffset) ? correction : correction with { StartOffset = null, EndOffset = null };
-        static bool HasExactAnchor(string text, string original, int? start, int? end) => start is >= 0 && end > start && end <= text.Length
-            && end - start == original.Length && string.Equals(text.Substring(start.Value, original.Length), original, StringComparison.Ordinal);
         static int SerializedLength(IReadOnlyList<ReviewSpellingCorrection> spelling, IReadOnlyList<ReviewWordingSuggestion> wording,
             IReadOnlyList<ReviewGrammarCorrection> grammar, bool grammarAvailable) => JsonSerializer.Serialize(
                 new ReviewWritingCorrections(spelling, wording, grammar, "partial", grammarAvailable), JsonOptions).Length;
     }
+    private static ReviewSpellingCorrection AnchorSpellingOrFallback(ReviewSpellingCorrection correction, string text)
+    {
+        var anchor = ResolveExactAnchor(text, correction.Original, correction.StartOffset, correction.EndOffset);
+        return correction with { StartOffset = anchor?.Start, EndOffset = anchor?.End };
+    }
+    private static ReviewGrammarCorrection AnchorGrammarOrFallback(ReviewGrammarCorrection correction, string text)
+    {
+        var anchor = ResolveExactAnchor(text, correction.Original, correction.StartOffset, correction.EndOffset);
+        return correction with { StartOffset = anchor?.Start, EndOffset = anchor?.End };
+    }
+    private static (int Start, int End)? ResolveExactAnchor(string text, string original, int? start, int? end)
+    {
+        if (HasExactAnchor(text, original, start, end)) return (start!.Value, end!.Value);
+        var first = text.IndexOf(original, StringComparison.Ordinal);
+        if (first < 0 || text.IndexOf(original, first + 1, StringComparison.Ordinal) >= 0) return null;
+        return (first, first + original.Length);
+    }
+    private static bool HasExactAnchor(string text, string original, int? start, int? end) => start is >= 0 && end > start && end <= text.Length
+        && end - start == original.Length && string.Equals(text.Substring(start.Value, original.Length), original, StringComparison.Ordinal);
+    private static ReviewWritingCorrections? AnchorStoredWritingCorrections(ReviewWritingCorrections? corrections, string response) => corrections is null ? null : corrections with
+    {
+        Spelling = (corrections.Spelling ?? []).Select(x => AnchorSpellingOrFallback(x, response)).ToArray(),
+        Grammar = (corrections.Grammar ?? []).Select(x => AnchorGrammarOrFallback(x, response)).ToArray()
+    };
     private static ChapterReviewAssessmentOutput SanitizeAssessmentProse(ChapterReviewAssessmentOutput assessment, IReadOnlySet<Guid> internalIds) => assessment with
     {
         UnderstandingFeedback = SanitizeInternalParagraphIds(assessment.UnderstandingFeedback, internalIds),
@@ -960,11 +978,11 @@ public sealed class ChapterReviewService
     private static ChapterReviewDto Map(ChapterReview review, IReadOnlyList<Paragraph> paragraphs)
     {
         var pages = paragraphs.ToDictionary(x => x.Id, x => x.PageNumber);
-        static ReviewFeedbackDto Feedback(ChapterReviewAnswerStatus status, string understanding, string grammar, string? correctionsJson, string sourceIds, string? explanation, IReadOnlyDictionary<Guid, int> pages)
+        static ReviewFeedbackDto Feedback(ChapterReviewAnswerStatus status, string response, string understanding, string grammar, string? correctionsJson, string sourceIds, string? explanation, IReadOnlyDictionary<Guid, int> pages)
         {
             var internalIds = pages.Keys.ToHashSet();
             var storedCorrections = ReadWritingCorrections(correctionsJson);
-            var corrections = SanitizeWritingCorrections(storedCorrections, internalIds);
+            var corrections = AnchorStoredWritingCorrections(SanitizeWritingCorrections(storedCorrections, internalIds), response);
             var grammarText = SanitizeInternalParagraphIds(grammar, internalIds);
             var grammarAvailable = (corrections?.GrammarFeedbackAvailable ?? true) && !string.IsNullOrWhiteSpace(grammarText);
             var hasStructuredHelp = (corrections?.Spelling.Count ?? 0) > 0 || (corrections?.Grammar?.Count ?? 0) > 0
@@ -987,11 +1005,11 @@ public sealed class ChapterReviewService
                 ReadIds(sourceIds).Where(pages.ContainsKey).Select(id => pages[id]).Distinct().Order().ToArray(),
                 explanation is null ? null : SanitizeInternalParagraphIds(explanation, internalIds));
         }
-        var questions = review.Questions.OrderBy(x => x.Order).Select(q => { var a = q.Answers.OrderBy(x => x.Revision).LastOrDefault(); return new ReviewQuestionDto(q.Id, q.Order, q.Prompt, q.DraftAnswer, a?.Response, a?.Revision, a is null ? null : Feedback(a.UnderstandingStatus, a.UnderstandingFeedback, a.GrammarFeedback, a.WritingCorrectionsJson, a.SourceParagraphIdsJson, a.FeedbackExplanation, pages)); }).ToArray();
+        var questions = review.Questions.OrderBy(x => x.Order).Select(q => { var a = q.Answers.OrderBy(x => x.Revision).LastOrDefault(); return new ReviewQuestionDto(q.Id, q.Order, q.Prompt, q.DraftAnswer, a?.Response, a?.Revision, a is null ? null : Feedback(a.UnderstandingStatus, a.Response, a.UnderstandingFeedback, a.GrammarFeedback, a.WritingCorrectionsJson, a.SourceParagraphIdsJson, a.FeedbackExplanation, pages)); }).ToArray();
         var summary = review.SummaryAttempts.OrderBy(x => x.Revision).LastOrDefault();
         return new ChapterReviewDto(review.Id, review.BookId, review.ChapterSnapshotId, review.SectionTitle, review.Status.ToString().ToLowerInvariant(), review.GenerationStatus.ToString().ToLowerInvariant(), review.GenerationFailureCode, review.GenerationFailure, review.GenerationRecoveryToken,
             review.BatchAssessmentFailureCode, review.BatchAssessmentFailureMessage, review.BatchAssessmentRecoveryToken, questions,
-            new ReviewSummaryDto(review.SummaryPrompt, review.SummaryDraft, summary?.Response, summary?.Revision, summary is null ? null : Feedback(summary.UnderstandingStatus, summary.UnderstandingFeedback, summary.GrammarFeedback, summary.WritingCorrectionsJson, summary.SourceParagraphIdsJson, summary.FeedbackExplanation, pages)),
+            new ReviewSummaryDto(review.SummaryPrompt, review.SummaryDraft, summary?.Response, summary?.Revision, summary is null ? null : Feedback(summary.UnderstandingStatus, summary.Response, summary.UnderstandingFeedback, summary.GrammarFeedback, summary.WritingCorrectionsJson, summary.SourceParagraphIdsJson, summary.FeedbackExplanation, pages)),
             review.Status == ChapterReviewStatus.NeedsRevisit || review.Status == ChapterReviewStatus.Completed, review.UpdatedAt);
     }
 
