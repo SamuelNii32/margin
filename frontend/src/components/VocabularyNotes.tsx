@@ -8,7 +8,7 @@ import { WrittenPracticeResults } from './WrittenPracticeResults'
 import { migrateLegacyBookDeviceState } from '../auth'
 
 const PdfPreview = lazy(() => import('./PdfPreview'))
-interface Props { accountId: string; bookId: string; onBack: () => void }
+interface Props { accountId: string; bookId: string; onBack: () => void; onBooks: () => void }
 type PracticeView = 'notes' | 'setup' | 'exercise' | 'written' | 'results'
 
 const selectedWritten = (session: VocabularyPracticeSession) => session.items.filter(item => item.writtenOrder !== null).sort((a, b) => (a.writtenOrder ?? 0) - (b.writtenOrder ?? 0))
@@ -21,7 +21,7 @@ const viewForSession = (session: VocabularyPracticeSession): PracticeView => ses
     ? session.status === 'completed' ? 'results' : 'exercise'
     : nextUnanswered(session.items) ? 'exercise' : session.status === 'completed' ? 'results' : session.writtenStartedAt ? 'written' : 'results'
 
-export function VocabularyNotes({ accountId, bookId, onBack }: Props) {
+export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
   const readWrittenDraft = (sessionId: string, itemId: string) => readDraft(localStorage, accountId, bookId, sessionId, itemId)
   const savedPracticeKey = practiceStorageKey(accountId, bookId)
   const [book, setBook] = useState<BookDetail>()
@@ -402,7 +402,13 @@ export function VocabularyNotes({ accountId, bookId, onBack }: Props) {
     if (item) setReviewingWrittenItemId(item.id)
   }
 
-  if (!book) return <div className="center-state">{error || 'Opening vocabulary notes…'}</div>
+  if (!book) return <div className="shell vocabulary-notes-screen">
+    <header className="sub-header overview-header"><button className="back" onClick={onBooks}>← My books</button><span className="wordmark">Margin</span><span aria-hidden="true" /></header>
+    <main className="center-state">
+      <p role={error ? 'alert' : 'status'}>{error || 'Opening vocabulary notes…'}</p>
+      {error && <button className="primary" onClick={onBooks}>My books</button>}
+    </main>
+  </div>
 
   const practiceHeader = (view === 'exercise' || (view === 'written' && !reviewingWrittenItemId)) && practice ? <>
     <div className="practice-topline">

@@ -14,7 +14,7 @@ import { routeFromLocation, routeUrl, type AppRoute } from './navigation'
 
 interface DestinationProps {
   route: Extract<AppRoute, { name: 'reader' | 'review' }>
-  navigate: (route: AppRoute) => void
+  navigate: (route: AppRoute, replace?: boolean) => void
 }
 
 function DestinationState({ route, message, navigate }: DestinationProps & { message: string }) {
@@ -23,7 +23,7 @@ function DestinationState({ route, message, navigate }: DestinationProps & { mes
       <button className="back" onClick={() => navigate({ name: 'book', bookId: route.bookId })}>← <span>Back to contents</span></button>
       <div className="reader-title"><strong>Margin</strong><span>{route.name === 'review' ? 'Chapter review' : 'Reader'}</span></div>
     </header>
-    <main className="reader-state"><p>{message}</p></main>
+    <main className="reader-state"><p>{message}</p><button className="primary" onClick={() => navigate({ name: 'library' }, true)}>My books</button></main>
   </div>
 }
 
@@ -121,12 +121,12 @@ export function App() {
   if (authStatus === 'signedOut') return <SignIn onSignedIn={() => { explicitSignOut.current = false; setAuthStatus('authenticated') }} />
 
   if (route.name === 'book') {
-    return <BookOverview key={accountId} accountId={accountId} bookId={route.bookId} onBack={() => navigate({ name: 'library' })}
+    return <BookOverview key={accountId} accountId={accountId} bookId={route.bookId} onBack={() => navigate({ name: 'library' })} onRecover={() => navigate({ name: 'library' }, true)}
       onRead={(book, chapter, intent) => navigate({ name: 'reader', bookId: book.id, chapterId: chapter.id, intent })}
       onVocabulary={() => navigate({ name: 'vocabulary', bookId: route.bookId })} />
   }
   if (route.name === 'reader' || route.name === 'review') return <BookDestination key={accountId} route={route} navigate={navigate} accountId={accountId} />
-  if (route.name === 'vocabulary') return <VocabularyNotes key={accountId} accountId={accountId} bookId={route.bookId} onBack={() => navigate(route.returnChapterId
+  if (route.name === 'vocabulary') return <VocabularyNotes key={accountId} accountId={accountId} bookId={route.bookId} onBooks={() => navigate({ name: 'library' }, true)} onBack={() => navigate(route.returnChapterId
     ? { name: 'reader', bookId: route.bookId, chapterId: route.returnChapterId, intent: 'continue' }
     : { name: 'book', bookId: route.bookId })} />
   return <Library key={accountId} onOpen={(bookId) => navigate({ name: 'book', bookId })} onSignOut={authRequired ? async () => {

@@ -26,6 +26,7 @@ public sealed class AccountIsolationEndpointTests
         var fixture = await factory.SeedAsync();
         using var owner = factory.ClientFor(fixture.Owner.UserId);
         using var friend = factory.ClientFor(fixture.Friend.UserId);
+        using var invited = factory.ClientFor(fixture.InvitedUserId);
 
         using var ownerLibraryResponse = await owner.GetAsync("/api/books/", TestContext.Current.CancellationToken);
         using var friendLibraryResponse = await friend.GetAsync("/api/books/", TestContext.Current.CancellationToken);
@@ -35,6 +36,12 @@ public sealed class AccountIsolationEndpointTests
         var friendLibrary = await friendLibraryResponse.Content.ReadFromJsonAsync<JsonElement[]>(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal([fixture.Owner.BookId], ownerLibrary!.Select(x => x.GetProperty("id").GetGuid()));
         Assert.Equal([fixture.Friend.BookId], friendLibrary!.Select(x => x.GetProperty("id").GetGuid()));
+
+        using var invitedLibraryResponse = await invited.GetAsync("/api/books/", TestContext.Current.CancellationToken);
+        Assert.True(invitedLibraryResponse.IsSuccessStatusCode, await invitedLibraryResponse.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var invitedLibrary = await invitedLibraryResponse.Content.ReadFromJsonAsync<JsonElement[]>(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Empty(invitedLibrary!);
+        Assert.Equal(HttpStatusCode.NotFound, (await invited.GetAsync($"/api/books/{fixture.Owner.BookId}", TestContext.Current.CancellationToken)).StatusCode);
 
         Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync($"/api/books/{fixture.Friend.BookId}", TestContext.Current.CancellationToken)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync($"/api/books/{fixture.Friend.BookId}/paragraphs?page=1&pageSize=20", TestContext.Current.CancellationToken)).StatusCode);
@@ -109,9 +116,10 @@ public sealed class AccountIsolationEndpointTests
             await db.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
             var owner = AddAccount(db, "owner", "owner draft");
             var friend = AddAccount(db, "friend", "friend draft");
+            var invitedUserId = Guid.NewGuid();
             await db.SaveChangesAsync(TestContext.Current.CancellationToken);
             storage.Add(owner.StorageKey); storage.Add(friend.StorageKey);
-            return new(owner, friend);
+            return new(owner, friend, invitedUserId);
         }
 
         public async Task<string?> QuestionDraftAsync(Guid questionId)
@@ -172,7 +180,7 @@ public sealed class AccountIsolationEndpointTests
         public string? GetLocalPath(string storageKey) => null;
     }
 
-    private sealed record IsolationFixture(AccountFixture Owner, AccountFixture Friend);
+    private sealed record IsolationFixture(AccountFixture Owner, AccountFixture Friend, Guid InvitedUserId);
     private sealed record AccountFixture(Guid UserId, Guid BookId, Guid ParagraphId, Guid ChapterId, Guid NoteId, Guid SessionId,
         Guid ItemId, Guid ReviewId, Guid QuestionId, string StorageKey);
 }

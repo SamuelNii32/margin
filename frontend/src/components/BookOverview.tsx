@@ -7,7 +7,7 @@ import type { BookDetail, Chapter, ChapterCandidate, Paragraph, ParagraphPage, R
 
 const PdfPreview = lazy(() => import('./PdfPreview'))
 
-interface Props { bookId: string; accountId: string; onBack: () => void; onRead: (book: BookDetail, chapter: Chapter, intent: ReadingIntent, position?: ReadingPosition) => void; onVocabulary: () => void }
+interface Props { bookId: string; accountId: string; onBack: () => void; onRecover: () => void; onRead: (book: BookDetail, chapter: Chapter, intent: ReadingIntent, position?: ReadingPosition) => void; onVocabulary: () => void }
 interface Boundary { title: string; startParagraphId: string; readingOrder: number; startPage: number; kind: ReadingSectionKind; hierarchyLevel: number }
 interface ContentsGroup<T> { label?: string; section?: T; entries: T[] }
 type DraftMode = 'edit' | 'redetect' | 'sections' | null
@@ -63,7 +63,7 @@ function groupContents<T extends { kind: ReadingSectionKind; title: string; pare
   return groups
 }
 
-export function BookOverview({ bookId, accountId, onBack, onRead, onVocabulary }: Props) {
+export function BookOverview({ bookId, accountId, onBack, onRecover, onRead, onVocabulary }: Props) {
   const [book, setBook] = useState<BookDetail | null>(null)
   const [candidates, setCandidates] = useState<ChapterCandidate[]>([])
   const [editing, setEditing] = useState(false)
@@ -223,7 +223,13 @@ export function BookOverview({ bookId, accountId, onBack, onRead, onVocabulary }
     } finally { setSwitchingContinuous(false) }
   }
 
-  if (!book) return <div className="center-state">{error || 'Opening book…'}</div>
+  if (!book) return <div className="shell overview-shell">
+    <header className="sub-header overview-header"><button className="back" onClick={onRecover}>← <span>My books</span></button><span className="wordmark">Margin</span><span aria-hidden="true" /></header>
+    <main className="center-state">
+      <p role={error ? 'alert' : 'status'}>{error || 'Opening book…'}</p>
+      {error && <button className="primary" onClick={onRecover}>My books</button>}
+    </main>
+  </div>
   const contentsConfirmed = book.contentsOrigin !== 'unconfirmed'
   const contentsCopy = contentsUiCopy(contentsConfirmed)
   const learningChapterCount = sortedBoundaries.filter(item => item.kind === 'chapter').length
