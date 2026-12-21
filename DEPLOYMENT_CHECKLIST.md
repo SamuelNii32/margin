@@ -310,3 +310,174 @@ Release requirements:
 4. Hosted acceptance should use a disposable review to confirm valid understanding survives unavailable writing feedback, citations and item IDs still fail closed, revision/save recovery makes no duplicate call, and chapter progression follows understanding only.
 
 Local verification used deterministic/mocked provider responses: **287/287** backend tests and **110/110** frontend tests passed; the frontend production build passed with 175 modules; and the Release solution build completed with no errors. The backend regression includes a valid in-section citation deliberately attached to the wrong batch item and confirms the complete batch is rejected without persistence. Isolated Edge screenshots were opened at 1365px desktop and Edge's reliable 518px phone-like viewport for both partial and unavailable states. The exact 390px Edge capture was unreliable because Edge rendered a wider minimum layout and cropped it; physical iPhone Safari and real-provider behavior remain unverified. No paid request, hosted migration, deployment, or real-record change was made.
+
+# Planned PDF presentation pipeline (design only, 17 December 2026)
+
+This is a staged implementation plan, not a release authorization. It combines the completed generic PDF-visual investigation with the Learning SQL source-page investigation. The evidence already shows five connected defects: source diagrams are absent from extracted reading text; mixed-case headings and captions can merge into body prose; alternating running footers can survive extraction; geometry-confirmed Unicode line-break hyphens can remain as broken words; and `SupabaseDocumentStorage.OpenReadAsync` buffers the entire private object before ASP.NET serves even a byte range. The plan deliberately leaves existing `Paragraph.Id`, `Paragraph.Text`, chapter maps, review fingerprints, vocabulary anchors, and reading positions unchanged.
+
+## Invariants and release boundaries
+
+- The original private PDF remains the visual source of truth. Margin will not redraw figures with AI, invent captions, OCR pages, or generate descriptions.
+- Stored paragraph text and its zero-based UTF-16 offsets remain the canonical coordinate system. Existing data is not rewritten, split, renumbered, or re-uploaded.
+- Layout and visual metadata is optional and versioned. If it is absent, incomplete, stale, or failed, the current reader remains fully usable.
+- Reviews remain explicitly text-only. This work does not send figures to review generation or imply that review feedback understands a diagram.
+- Every PDF, manifest, backfill, and reader endpoint remains authenticated and owner-scoped. Browser roles retain no direct table access and the Storage bucket remains private.
+- No backfill, hosted migration, new Render variable, or deployment is authorized by this plan.
+
+## Stage 1 - authenticated PDF range streaming
+
+Replace the remote-storage `Stream` assumption with a response-oriented storage contract that can return object length, validator metadata, status, content range, and a response-owned stream. Keep the current local-file implementation, but let the Supabase implementation forward a single validated `Range: bytes=start-end` request to the private object endpoint with the service-role credential confined to the API. Verify Supabase's actual range behavior with an isolated private object before depending on it.
+
+The `/api/books/{bookId}/pdf` sequence remains:
+
+1. Validate the bearer session and resolve the book by both `bookId` and the authenticated `OwnerId` before making any Storage request.
+2. Accept no range or one RFC 9110 byte range. Reject malformed or multiple ranges deterministically; return `416` with `Content-Range: bytes */length` when the requested range is unsatisfiable.
+3. For a valid range, return `206`, the exact `Content-Range`, `Content-Length`, `Accept-Ranges: bytes`, `application/pdf`, and safe upstream validators. A full response returns `200`. Do not apply content encoding to byte ranges.
+4. Use `HttpCompletionOption.ResponseHeadersRead`, copy with a small bounded buffer, keep the upstream response alive until the downstream copy completes, and dispose both promptly on completion, disconnect, timeout, or request cancellation. Never copy the complete object into `MemoryStream`.
+5. Preserve PDF.js authentication: the clean URL and current bearer token stay in request headers, never URLs or logs. A refreshed Supabase session rebuilds the PDF.js source. A confirmed invalid session signs out; a transient network failure does not. A `403` remains access denied and does not trigger a refresh loop.
+6. Do not automatically retry interrupted PDF requests in API code. PDF.js may issue its normal follow-up ranges using the same current authenticated source.
+
+If Supabase ignores an upstream range, the API must not pretend the upstream response was partial. A bounded compatibility path may stream and discard bytes without buffering only after measuring transfer cost; otherwise the feature remains blocked until a correct upstream range path is available.
+
+Acceptance gate: initial, suffix, open-ended, final-byte, invalid, and cancelled ranges return correct bytes and headers; the owner gets `200/206`, an allowed but non-owning account gets the existing non-disclosing `404`, a UID outside the invite allowlist gets `403`, and a signed-out request gets `401`; four concurrent ranges do not allocate file-sized buffers; downstream cancellation closes the upstream request; PDF.js still opens after token refresh.
+
+### Stage 1 implementation status (18 December 2026)
+
+Stage 1 is implemented locally and remains undeployed. The private PDF endpoint resolves the authenticated owner's book before contacting Storage, forwards at most one validated byte range to Supabase with `ResponseHeadersRead`, and streams the response through a fixed 64 KiB copy buffer. It returns exact `200`, `206`, and `416` metadata, rejects malformed/multiple ranges without contacting Storage, refuses to disguise an ignored or malformed upstream range as `206`, maps sanitized upstream failures to `502/503`, performs no API-side retry, and keeps the upstream response alive only until completion or downstream cancellation. The existing PDF.js source still supplies the current bearer token in headers for its initial and range requests; no token is put in a URL or log.
+
+Controlled-upstream and isolated-account verification covers full, bounded, open-ended, suffix, final-byte, malformed, multiple, unsatisfiable, ignored, malformed-upstream, failed-upstream, timed-out, and cancelled requests. It also proves that obtaining headers performs zero source reads and that completion/cancellation disposes the source stream. Four concurrent 1 MiB ranges against a virtual 50 MiB object reached concurrency 4, transferred 4,194,305 bytes total including the 1-byte warm-up (not four full objects), and increased process working set from 99,700,736 to 104,075,264 bytes: a 4,374,528-byte increase, below the 32 MiB gate and far below the 512 MiB service limit. The full backend suite passed 302/302; the frontend suite passed 117/117; the Release solution build passed with no errors; and the frontend production build passed with 175 transformed modules.
+
+Limitations before deployment: this work intentionally made no hosted request, so the real private Supabase bucket's current `200/206/416`, `Content-Range`, and cancellation behavior is not yet measured. The API tests use a controlled in-process HTTP server and isolated identities; JWT `401/403` and refreshed PDF.js bearer behavior remain covered by the existing auth/frontend regressions rather than a new real-Supabase browser run. No browser PDF render or physical iPhone Safari check was performed for this backend-only stage. There is no migration, backfill, new dependency, new setting, Storage change, or frontend source change. A future release needs only the `margin-api` rebuild for Stage 1, after a private non-production object passes the same range matrix; no application-side compatibility fallback is enabled if Supabase ignores ranges.
+
+## Stage 2 - independent layout and visual metadata
+
+Add an additive presentation model rather than changing `Paragraph`:
+
+- `BookPresentationManifests`: owner/book, scanner contract version, immutable PDF fingerprint/size and canonical paragraph-text fingerprint, state (`building`, `published`, `failed`, `superseded`), attempt/lease/checkpoint fields, bounded failure code, page count, and timestamps. Only one version per book can be published.
+- `ParagraphLayoutSpans`: manifest, existing paragraph ID, canonical UTF-16 start/end, PDF page, normalized page bounds, source order, and role (`heading`, `caption`, `body`, `runningFooter`). A single existing paragraph may render as several semantic blocks without changing its ID or text.
+- `ParagraphDisplayRuns`: manifest, paragraph, canonical source start/end, deterministic displayed replacement and transform kind (`identity`, `hiddenRunningFooter`, `lineBreakJoin`). Runs must be ordered, non-overlapping, cover only the canonical paragraph, and retain enough boundary information to map in both directions.
+- `PdfVisualRegions`: manifest, page, page size/rotation, normalized bounds when reliable, display mode (`crop` or `fullPage`), confidence/reason code, existing paragraph anchor and placement, and stable source order. Metadata contains no invented caption or description.
+
+Classification must use general evidence rather than book titles:
+
+- headings: typography, isolation, geometry, neighboring prose, and structural peers, including mixed case;
+- captions: typography and proximity to a visual region plus line/block boundaries, without synthesizing caption text;
+- body: remaining ordered source text;
+- running footers: page-edge geometry, font/size, normalized recurrence across odd/even page sequences, and page-number patterns. Alternating footer text must not evade detection merely because each exact string appears on fewer than 60 percent of pages;
+- line-break joins: only a source hyphen at a geometry-confirmed line end followed by a continuation at the next source line. Preserve same-line and otherwise uncertain compounds such as `high-speed` and `single-parent` exactly;
+- visuals: bitmap bounds may produce a crop only when one region and its placement are unambiguous. Vector paths, mixed bitmap/vector figures, multiple figures, rotation, uncertain boundaries, or uncertain caption association use a clearly labelled full-page preview.
+
+The first release stores metadata only. It does not create derived image files, public URLs, or a second Storage bucket. PDF.js renders both bitmap and vector source content from the existing private PDF.
+
+## Stage 3 - accurate selection and position mapping
+
+The canonical source coordinate is `(paragraphId, UTF-16 sourceOffset)`. Rendering uses an ordered projection whose every displayed UTF-16 boundary maps monotonically to a canonical boundary:
+
+- identity runs map one-to-one;
+- a hidden running-footer run has no selectable displayed characters and maps restoration to the nearest visible canonical boundary;
+- a verified line-break join can replace a source range such as a line-end hyphen plus inter-line whitespace with no displayed characters. The displayed word remains selectable, and the selection maps to the smallest canonical envelope containing it;
+- heading, caption, and body blocks may be separate DOM elements but retain the same paragraph ID and canonical run metadata.
+
+Selection handling must stop using raw DOM `textContent` length as if it were canonical text. It should map DOM range endpoints through the published run table, then send canonical offsets plus the presentation version. The API reconstructs and validates the display projection from trusted metadata; it does not trust client-provided transformed text. Existing clients and books without a manifest continue using exact stored-text validation.
+
+Safe behavior by feature:
+
+- Explain and new vocabulary anchors use canonical offsets. The validated displayed phrase can be saved for presentation, while source context and fingerprints retain canonical paragraph identity and the manifest version used to derive it.
+- Existing vocabulary notes remain unchanged and readable because their paragraph IDs and source offsets do not move.
+- Citations keep existing paragraph/page identity. Reviews continue to receive canonical stored text only.
+- Reading progress stores canonical paragraph IDs and offsets. Capturing progress maps the visible DOM point back to a canonical offset. Restoring a position maps forward into the current projection without immediately saving a new position.
+- If an old saved position targets a now-hidden footer, scroll to the closest visible boundary at the same or next reading order while retaining the saved canonical position until genuine user movement.
+- The reading-place highlight maps the exact canonical occurrence back to display runs. It highlights only when that mapping is unique and contiguous.
+- A selection spanning multiple canonical paragraphs, a non-monotonic mapping, an ambiguous repeated projection, or a transform that cannot produce one safe canonical envelope is rejected with a plain message and source-page action. Margin must never guess an occurrence.
+
+Tests must explicitly cover Unicode surrogate pairs and combining marks so .NET and JavaScript agree on UTF-16 boundaries.
+
+## Stage 4 - explicit, safe backfill
+
+Backfill is a separate operator/user action, never an upload side effect for existing books and never an automatic application-start task.
+
+1. Create a manifest attempt using a stable request ID and acquire a database-backed lease that permits only one book-wide scan at a time on the 0.5 CPU instance.
+2. Recheck owner, immutable PDF fingerprint/size, canonical paragraph IDs/text fingerprint, scanner version, and current published version before every resumable chunk.
+3. Download the private PDF once per attempt to a bounded temporary file when PdfPig needs seeking; do not buffer it in managed memory. Enforce the existing 50 MiB/800-page limits, delete the temporary file on success, cancellation, expiry, or failure, and never commit it.
+4. Process bounded page chunks with persisted checkpoints. Repeated calls with the same attempt resume; a duplicate or stale worker cannot publish. Cap metadata rows per page/paragraph and fail safely when limits are exceeded.
+5. Validate all page bounds, rotations, paragraph ownership, UTF-16 ranges, run ordering, coverage, anchors, and source fingerprints before publication.
+6. Publish the complete manifest in one transaction and mark the prior version superseded. Draft rows are invisible to reader queries. Failure leaves the prior published manifest, current reader, and all book data untouched.
+
+New uploads may use the same job after ordinary text ingestion, but readiness of the current reader must not depend on presentation metadata. Existing books require no deletion, re-upload, chapter regeneration, or progress migration.
+
+## Stage 5 - reader rendering and bounded performance
+
+Expose the published manifest through an owner-scoped reader endpoint or extend the existing reader DTO with a bounded per-section subset. The frontend should share one authenticated PDF.js `PDFDocumentLoadingTask` per open book/token generation; an inline visual must never create its own document download.
+
+- Render only visuals near the viewport with `IntersectionObserver`; queue at most two renders and retain at most three live canvases.
+- Reserve layout space from stored page/crop aspect ratio before rendering so lazy visuals do not shift the reading position.
+- Cap canvas output to 2 megapixels, maximum dimension 2048 CSS-adjusted pixels, and effective device-pixel ratio 2. Release canvas width/height and cancel render tasks when far off-screen or on navigation.
+- Render no inline PDF text or annotation layer. The extracted reader remains the selectable text surface.
+- A crop is labelled with its source page and opens the existing authenticated full-page preview. A fallback says `Original PDF page N` so users know it is not an isolated figure. Controls need keyboard activation, focus visibility, descriptive accessible names, and a non-canvas source-page alternative.
+- Phone, tablet, desktop, orientation changes, safe areas, larger text, and warm/light/dark themes must retain reserved space and reachable enlargement controls.
+
+The 512 MB API gate is measured, not inferred from previous extraction runs. Under the representative corpus and the maximum accepted 50 MiB PDF:
+
+- range proxying must show no allocation proportional to full file size and stay within 32 MiB additional API RSS for four concurrent 1 MiB ranges;
+- a one-book manifest scan must keep peak API RSS at or below 384 MiB, leaving at least 128 MiB process/container headroom, and must recover to within 32 MiB of pre-scan RSS within 60 seconds;
+- only one scan runs at once, page/chunk duration and row counts are logged without book text, and cancellation/checkpoint recovery is demonstrated;
+- the client honors the two-render/three-canvas/2-megapixel limits and shows no cumulative canvas-memory growth across 30 visuals;
+- a requested range begins returning bytes without first downloading the complete object. Hosted latency is recorded separately rather than hidden behind a local-only threshold.
+
+If the corpus or maximum-size fixture misses any memory gate, do not enable backfill on the 0.5 CPU/512 MB service. Reduce work or require an explicitly approved compute change; prior extraction measurements are not proof that this workflow fits.
+
+## Migration and security plan
+
+The likely implementation needs one additive EF migration for the four presentation tables and their indexes. It must not alter or rewrite existing paragraph, chapter, review, vocabulary, or progress rows. Every new table must:
+
+- have explicit foreign keys to the owner-scoped book/manifest and existing paragraphs where applicable;
+- receive `REVOKE ALL` from `PUBLIC`, `anon`, `authenticated`, and `service_role`;
+- have RLS enabled with no permissive browser policy;
+- preserve CRUD for the actual Render PostgreSQL role/table owner;
+- be added to the hardening audit and secure helper manifest, including migration history and default-privilege checks;
+- avoid Supabase-managed schemas and functions. Any new `public` function must explicitly revoke execute privileges in the same migration.
+
+Before a future Apply: run authoritative compiled EF discovery, generate/review SQL, execute every migration against isolated PostgreSQL, verify RLS/grants/backend-role access, create and verify a hosted backup, run read-only `Inspect` from the confirmed 18-migration baseline, and compare the new manifest/hash. No hosted migration currently exists or is authorized for this plan.
+
+## Dependencies, licensing, and storage
+
+- Expected implementation uses current PdfPig `1.7.0-custom-5`, React-PDF `11.0.0`, PDF.js `6.3.289`, ASP.NET, and `HttpClient`; no new runtime dependency is planned.
+- Upstream PdfPig and PDF.js are Apache-2.0; React-PDF is MIT. The custom PdfPig package's provenance and license notice remain a release gate because its local package metadata does not declare a license.
+- No derived visual object storage is planned initially. Database growth is bounded metadata only. Record actual row counts and bytes per 100 pages during corpus tests before setting retention limits.
+- Temporary scanner files use ephemeral local disk, contain private PDFs, are owner/attempt scoped, never logged or committed, and are deleted deterministically. Do not place them on the Data Protection key disk.
+
+## Acceptance matrix
+
+Deterministic unit/integration tests:
+
+- exact range parsing/headers/bytes, cancellation/disposal, no full-buffer allocation, ownership and auth outcomes;
+- role classification and projection invariants for mixed-case headings, captions, alternating footers, Unicode line-break hyphens, genuine compounds, rotation, ambiguous regions, and metadata limits;
+- bitmap crop confidence, vector/full-page fallback, multiple-figure fallback, stable anchors, stale attempts, idempotent resume, atomic publish, source-version mismatch, and failed backfill preserving the old reader;
+- display/source mapping for identity, hidden, joined, surrogate-pair, combining-mark, cross-run, ambiguous, and invalid selections;
+- unchanged paragraph IDs/text, chapters, reviews, vocabulary, and reading positions; account isolation and new-table hardening.
+
+Actual-PDF inspection (multiple permitted PDFs, never committed):
+
+- at least one bookmark-based book, one readable-contents book, one unnumbered-heading book, and one weak-layout/full-book fallback;
+- bitmap figures, vector diagrams, mixed figures, captions, multiple figures, alternating margins, mixed-case headings, rotated pages, Unicode line-break hyphens, genuine compounds, and uncertain placement;
+- include the already reproduced Learning SQL pages as one regression sample, not as a title-specific rule.
+
+Browser verification:
+
+- authenticated PDF.js initial/range traffic and refreshed-token behavior;
+- Explain, vocabulary save/reopen, source links, reading-place highlight, progress restoration, Back/Forward, visual lazy loading, enlargement, failure fallback, and no scroll jump;
+- 390 px phone, 768 px tablet portrait, 1024 px tablet landscape, and 1365 px desktop, including keyboard and screen-reader semantics. Capture and open screenshots; overflow assertions alone are insufficient.
+
+Physical-device verification remains separate: iPhone Safari native selection menu, touch handles, browser chrome/safe-area changes, rotation, memory pressure, PDF canvas behavior, and last-line reachability must be checked on a real device. Emulation must not be reported as physical Safari verification.
+
+## Rollout and rollback
+
+1. Land range streaming and its tests first. Deploy API only after separate authorization and verify private PDF acceptance before any metadata rollout.
+2. Land the additive schema and scanner behind disabled `PdfPresentation`/backfill flags. Apply the reviewed hosted migration before that API build. Keep reader metadata consumption disabled.
+3. Run one explicit disposable-book scan, inspect metadata and resource measurements, then a small owner-approved canary. Do not scan all books automatically.
+4. Deploy the frontend reader behind the presentation flag only after canary publication and browser checks. Expand one book at a time.
+5. Stop rollout on incorrect role/offset mapping, ownership failure, memory gate failure, or PDF range regression.
+
+Rollback disables reader metadata/backfill first, restores the prior frontend/API builds, cancels or expires active leases, and leaves additive metadata tables in place. The current reader immediately falls back to canonical paragraphs and the existing full-page PDF preview. Do not down-migrate or delete manifests during an incident. Range streaming can be rolled back independently, although the old full-buffer behavior should be treated as a temporary regression, not an acceptable steady state.
+
+Known limitations: scanned/image-only books remain unsupported; PDF semantics can be absent or misleading; vector isolation and reading order can remain uncertain; caption association is conservative; no generated alt description is provided; a full-page fallback may include unrelated page content; and reviews remain text-only.

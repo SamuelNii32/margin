@@ -176,6 +176,20 @@ public sealed class AccountIsolationEndpointTests
         public Task<Stream> OpenReadAsync(string storageKey, CancellationToken cancellationToken) => Task.FromResult<Stream>(keys.Contains(storageKey)
             ? new MemoryStream(Enumerable.Range(0, 64).Select(x => (byte)x).ToArray(), writable: false)
             : throw new FileNotFoundException());
+        public Task<DocumentReadResponse> OpenReadResponseAsync(string storageKey, RangeHeaderValue? range, CancellationToken cancellationToken)
+        {
+            if (!keys.Contains(storageKey)) throw new FileNotFoundException();
+            var bytes = Enumerable.Range(0, 64).Select(x => (byte)x).ToArray();
+            if (range is null) return Task.FromResult(new DocumentReadResponse(200, new MemoryStream(bytes, writable: false), bytes.Length, null, null, null, true));
+            var item = range.Ranges.Single();
+            var start = item.From ?? Math.Max(0, bytes.Length - item.To!.Value);
+            var end = item.From.HasValue ? Math.Min(item.To ?? bytes.Length - 1, bytes.Length - 1) : bytes.Length - 1;
+            if (start >= bytes.Length)
+                return Task.FromResult(new DocumentReadResponse(416, Stream.Null, 0, $"bytes */{bytes.Length}", null, null, true));
+            var selected = bytes[(int)start..((int)end + 1)];
+            return Task.FromResult(new DocumentReadResponse(206, new MemoryStream(selected, writable: false), selected.Length,
+                $"bytes {start}-{end}/{bytes.Length}", null, null, true));
+        }
         public Task DeleteIfExistsAsync(string storageKey, CancellationToken cancellationToken) { keys.Remove(storageKey); return Task.CompletedTask; }
         public string? GetLocalPath(string storageKey) => null;
     }

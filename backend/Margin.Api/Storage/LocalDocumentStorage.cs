@@ -1,5 +1,6 @@
 using Margin.Api.Configuration;
 using Microsoft.Extensions.Options;
+using System.Net.Http.Headers;
 
 namespace Margin.Api.Storage;
 
@@ -23,6 +24,9 @@ public sealed class LocalDocumentStorage(IHostEnvironment environment, IOptions<
         return Task.FromResult(stream);
     }
 
+    public Task<DocumentReadResponse> OpenReadResponseAsync(string storageKey, RangeHeaderValue? range, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("Local PDF responses use ASP.NET file range processing.");
+
     public Task DeleteIfExistsAsync(string storageKey, CancellationToken cancellationToken)
     {
         var path = Resolve(storageKey);
@@ -40,4 +44,3 @@ public sealed class LocalDocumentStorage(IHostEnvironment environment, IOptions<
         return path;
     }
 }
-

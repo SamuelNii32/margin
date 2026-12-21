@@ -7,6 +7,7 @@ using Margin.Api.Pdf;
 using Margin.Api.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using System.Net.Http.Headers;
 
 namespace Margin.Api.Books;
 
@@ -149,13 +150,34 @@ public static class BookEndpoints
         return Results.Ok(await BookQueries.DetailAsync(db, bookId, user.UserId, cancellationToken));
     }
 
-    private static async Task<IResult> GetPdf(Guid bookId, MarginDbContext db, ICurrentUser user, IDocumentStorage storage, CancellationToken cancellationToken)
+    private static async Task<IResult> GetPdf(Guid bookId, MarginDbContext db, ICurrentUser user, IDocumentStorage storage, HttpContext httpContext, CancellationToken cancellationToken)
     {
         var book = await db.Books.AsNoTracking().SingleOrDefaultAsync(x => x.Id == bookId && x.OwnerId == user.UserId, cancellationToken);
         if (book is null) return Results.NotFound();
+        var rangeText = httpContext.Request.Headers.Range.ToString();
+        RangeHeaderValue? range = null;
+        if (!string.IsNullOrWhiteSpace(rangeText))
+        {
+            if (!RangeHeaderValue.TryParse(rangeText, out range)
+                || !string.Equals(range.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
+                || range.Ranges.Count != 1)
+                return Results.BadRequest(new { error = "Request one valid PDF byte range at a time." });
+            var item = range.Ranges.Single();
+            if ((!item.From.HasValue && !item.To.HasValue) || (item.From.HasValue && item.To.HasValue && item.To < item.From))
+                return Results.BadRequest(new { error = "The PDF byte range is not valid." });
+        }
         var localPath = storage.GetLocalPath(book.StorageKey);
         if (localPath is not null) return Results.File(localPath, "application/pdf", enableRangeProcessing: true);
-        return Results.File(await storage.OpenReadAsync(book.StorageKey, cancellationToken), "application/pdf", enableRangeProcessing: true);
+        try
+        {
+            return new PrivatePdfResult(await storage.OpenReadResponseAsync(book.StorageKey, range, cancellationToken));
+        }
+        catch (DocumentStorageReadException exception)
+        {
+            return Results.Problem(
+                title: exception.IsTransient ? "The private PDF source is temporarily unavailable." : "The private PDF source could not be read.",
+                statusCode: exception.IsTransient ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status502BadGateway);
+        }
     }
 
     private static async Task<IResult> ReplaceChapters(Guid bookId, ReplaceChaptersRequest request, MarginDbContext db, ICurrentUser user, ChapterContentsService contents, CancellationToken cancellationToken)
