@@ -12,6 +12,37 @@ namespace Margin.Api.Tests;
 public sealed class OpenAiCompatibleAiClientTests
 {
     [Theory]
+    [InlineData("vocabulary_written_assessment")]
+    [InlineData("vocabulary_written_assessment_batch")]
+    public async Task Vocabulary_written_contract_allows_corrections_only_for_meaningful_usage_or_grammar_errors(string operation)
+    {
+        string? requestJson = null;
+        var handler = new RecordingHandler(async request => { requestJson = await request.Content!.ReadAsStringAsync(); return Success("{}"); });
+        var client = new OpenAiCompatibleAiClient(new HttpClient(handler), Options.Create(new AiOptions
+        { ChatCompletionsEndpoint = "https://example.invalid/chat", ApiKey = "test", Model = "test" }), NullLogger<OpenAiCompatibleAiClient>.Instance);
+
+        await client.CompleteStructuredAsync(operation,
+            new { responses = new[] { new { itemId = Guid.NewGuid(), meaningAnswer = "meaning", sentenceAnswer = "sentence" } } },
+            TestContext.Current.CancellationToken);
+
+        using var payload = JsonDocument.Parse(requestJson!);
+        var prompt = payload.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+        Assert.Contains("may address incorrect contextual usage, incorrect grammar, or both", prompt);
+        Assert.Contains("either usageCorrect or grammarCorrect is false", prompt);
+        Assert.Contains("null when both usageCorrect and grammarCorrect are true", prompt);
+        Assert.Contains("null for", prompt);
+
+        var schema = payload.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
+        var properties = operation.EndsWith("_batch", StringComparison.Ordinal)
+            ? schema.GetProperty("properties").GetProperty("results").GetProperty("items").GetProperty("properties")
+            : schema.GetProperty("properties");
+        var correctionDescription = properties.GetProperty("suggestedCorrection").GetProperty("description").GetString();
+        Assert.Contains("sentenceMeaningful is true", correctionDescription);
+        Assert.Contains("either usageCorrect or grammarCorrect is false", correctionDescription);
+        Assert.Contains("otherwise null", correctionDescription);
+    }
+
+    [Theory]
     [InlineData("chapter_review_assessment", 1350, "chapter_review_assessment")]
     [InlineData("chapter_review_assessment_batch", 6000, "chapter_review_assessment_batch")]
     [InlineData("chapter_review_feedback_explanation", 900, "chapter_review_feedback_explanation")]

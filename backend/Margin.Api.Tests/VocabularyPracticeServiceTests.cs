@@ -547,6 +547,30 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Written_batch_persists_a_usage_correction_when_grammar_is_correct()
+    {
+        await SeedBookAndNotesAsync();
+        await using var db = NewDb();
+        var ai = new UsageCorrectionAiClient();
+        var service = Service(db, ai);
+        var session = (await service.StartAsync(owner, bookId,
+            new(null, 3, Guid.NewGuid(), "written"), TestContext.Current.CancellationToken))!;
+
+        var assessed = await service.SubmitWrittenBatchAsync(owner, bookId, session.Id,
+            BatchRequest(session), TestContext.Current.CancellationToken);
+
+        Assert.Equal("ready", assessed!.WrittenBatchStatus);
+        Assert.Equal(1, ai.Calls);
+        Assert.All(assessed.Items, item =>
+        {
+            var attempt = Assert.Single(item.WrittenAttempts);
+            Assert.False(attempt.UsageCorrect);
+            Assert.True(attempt.GrammarCorrect);
+            Assert.NotNull(attempt.SuggestedCorrection);
+        });
+    }
+
+    [Fact]
     public async Task Partially_answered_batch_grades_only_answers_and_leaves_skip_truthful()
     {
         await SeedBookAndNotesAsync();
@@ -815,6 +839,33 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
             Entered.TrySetResult();
             await Release.Task.WaitAsync(cancellationToken);
             return await inner.CompleteStructuredAsync(operation, input, cancellationToken);
+        }
+    }
+    private sealed class UsageCorrectionAiClient : IAiClient
+    {
+        public int Calls { get; private set; }
+        public bool IsConfigured => true;
+        public string ProviderLabel => "usage-correction-test";
+        public string Model => "fixture";
+        public Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
+        {
+            Assert.Equal("vocabulary_written_assessment_batch", operation);
+            Calls++;
+            var responses = JsonSerializer.SerializeToElement(input).GetProperty("Responses").EnumerateArray();
+            var results = responses.Select(response => new
+            {
+                itemId = response.GetProperty("ItemId").GetGuid(),
+                meaningStatus = "understood",
+                meaningUnderstood = true,
+                meaningFeedback = "The contextual meaning is understood.",
+                usageCorrect = false,
+                usageFeedback = "Use the expression in its saved contextual sense.",
+                grammarCorrect = true,
+                grammarFeedback = "The sentence is grammatical.",
+                suggestedCorrection = $"The {response.GetProperty("SelectedText").GetString()} appears in its intended context.",
+                sentenceMeaningful = true
+            }).ToArray();
+            return Task.FromResult(JsonSerializer.Serialize(new { results }));
         }
     }
     private sealed class SequenceQuizAiClient : IAiClient

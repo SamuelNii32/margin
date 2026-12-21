@@ -50,9 +50,12 @@ public static class WrittenAssessmentValidator
         Validate(result.GrammarFeedback, 1000, "grammar feedback");
         if (result.SuggestedCorrection is { Length: > 2000 })
             throw new InvalidDataException("The suggested correction is too long.");
-        if (result.GrammarCorrect && !string.IsNullOrWhiteSpace(result.SuggestedCorrection))
-            throw new InvalidDataException("A correction must not be supplied when grammar is marked correct.");
-        if (result.SentenceMeaningful == false && (result.UsageCorrect || !string.IsNullOrWhiteSpace(result.SuggestedCorrection)))
+        var hasSuggestedCorrection = !string.IsNullOrWhiteSpace(result.SuggestedCorrection);
+        if (hasSuggestedCorrection && result.SentenceMeaningful != true)
+            throw new InvalidDataException("A correction may only be supplied for meaningful writing.");
+        if (result.UsageCorrect && result.GrammarCorrect && hasSuggestedCorrection)
+            throw new InvalidDataException("A correction must not be supplied when usage and grammar are both marked correct.");
+        if (result.SentenceMeaningful == false && result.UsageCorrect)
             throw new InvalidDataException("Meaningless writing cannot be marked as correct or given an invented correction.");
         return result;
     }

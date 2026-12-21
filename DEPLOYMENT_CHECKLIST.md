@@ -481,3 +481,44 @@ Physical-device verification remains separate: iPhone Safari native selection me
 Rollback disables reader metadata/backfill first, restores the prior frontend/API builds, cancels or expires active leases, and leaves additive metadata tables in place. The current reader immediately falls back to canonical paragraphs and the existing full-page PDF preview. Do not down-migrate or delete manifests during an incident. Range streaming can be rolled back independently, although the old full-buffer behavior should be treated as a temporary regression, not an acceptable steady state.
 
 Known limitations: scanned/image-only books remain unsupported; PDF semantics can be absent or misleading; vector isolation and reading order can remain uncertain; caption association is conservative; no generated alt description is provided; a full-page fallback may include unrelated page content; and reviews remain text-only.
+
+# Vocabulary-practice audit and staged work (21 December 2026)
+
+The authoritative architecture and evidence record is `VOCABULARY_ARCHITECTURE_AUDIT.md`. This is documentation only and does not authorize a release.
+
+## Release impact
+
+- Hosted Supabase remains at the confirmed baseline of all 18 migrations applied and verified. This audit creates no migration and requires no hosted database operation.
+- No Render environment variable, AI limit, Storage setting, Auth setting, RLS/grant rule, or Blueprint value changes for the audit itself.
+- The current deployed Quick Quiz failure phase is unknown. Do not deploy a speculative provider or persistence fix until one failing request is classified.
+- The proposed section-range first version is expected to be an additive frontend/API contract change with no schema migration. Reconfirm EF discovery only if implementation later adds persisted start/end section IDs.
+- The AI daily call limit remains shared across the deployment rather than allocated per account. No proposed stage increases that limit.
+
+## Smallest pre-implementation diagnostic
+
+In browser DevTools **Network**, clear the list and perform the failing Quick Quiz action once. Record only the first failing vocabulary-practice request's method, path, and HTTP status. If it has a session response, record only:
+
+- `id`
+- `mode`
+- `status`
+- `eligibleCount`
+- `quizGenerationStatus`
+- `quizGenerationErrorCode`
+- `quizGenerationError`
+
+Do not capture Authorization, cookies, questions, choices, vocabulary, answers, or a full response body. A `failed` generation state requires the matching sanitized Render line for `operation=vocabulary_quiz_generation`; a `couldntSave` state is persistence recovery; `ready` with no rendered question is frontend loading/rendering; and a failing recognition PUT is answering/save behavior. A browser network error with no response is ambiguous and should be followed only by **Check saved session**, not a new generation request.
+
+## Ordered implementation gates
+
+1. **Written-assessment contract consistency - implemented locally, not deployed.** Prompt, strict schema descriptions, and validator now allow a correction only when writing is explicitly meaningful and usage or grammar is wrong, but not when both are correct and never for meaningless writing. Drafts, stable IDs, strict batch matching, explicit retry, atomic saving, and save-only recovery are unchanged. Focused tests passed 65/65, the full backend suite passed 308/308, and the Release API build succeeded. A future release needs an API rebuild only; no migration, setting, frontend deployment, or backfill is required for Stage 1.
+2. **Quick Quiz diagnosis and recovery.** Use the diagnostic above to fix the confirmed hosted phase. Independently preserve resume pointers on temporary GET failure and offer an explicit server-approved retry for stale Pending generation. Never retry AI automatically.
+3. **Inclusive section ranges.** Add start/end section selection in saved reading order and a backward-compatible API contract. Candidate selection remains owner/book/range scoped and reuses current deduplication, mistake prioritization, recency rotation, and persisted Resume snapshots.
+
+Each stage requires backend/frontend tests appropriate to its touched layer, deterministic/mocked AI, and no paid provider call. Before any future release, run the production builds and an isolated authenticated browser journey; do not infer hosted behavior from deterministic tests.
+
+## Approved decisions and remaining diagnostic
+
+- `suggestedCorrection` is approved for incorrect usage **or** grammar; Stage 1 implements this locally.
+- Range selectors will show all saved sections in order and label each section type, including introductions and part headings.
+- An unsectioned note qualifies only when its stable paragraph anchor lies inside the inclusive selected boundaries; whole-book practice continues to include all owned Ready notes.
+- Supply the minimal Quick Quiz phase evidence above. This is the only outstanding diagnostic needed before stage 2 is scoped.
