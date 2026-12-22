@@ -186,10 +186,18 @@ public sealed class ChapterReviewEndpointTests
         Assert.Null(saved.DraftAnswer);
     }
 
-    [Fact]
-    public async Task Batch_malformed_output_is_sanitized_and_preserves_every_draft()
+    [Theory]
+    [InlineData("malformed_json", "invalid_json")]
+    [InlineData("batch_null_content", "missing_content")]
+    [InlineData("batch_missing_item", "missing_item_id")]
+    [InlineData("batch_duplicate_item", "duplicate_item_id")]
+    [InlineData("batch_unexpected_item", "unexpected_item_id")]
+    [InlineData("batch_missing_sources", "missing_source_paragraph_ids")]
+    [InlineData("batch_unknown_source", "unknown_source_paragraph_id")]
+    [InlineData("batch_cross_item_source", "source_paragraph_id_outside_item")]
+    public async Task Batch_invalid_output_has_a_fixed_sanitized_reason_and_preserves_every_draft(string mode, string expectedReason)
     {
-        using var factory = new ReviewApiFactory();
+        using var factory = new ReviewApiFactory(mode);
         var seeded = await factory.SeedAsync();
         using var client = factory.CreateClient();
         using var started = await client.PostAsJsonAsync($"/api/books/{seeded.BookId}/chapters/{seeded.ChapterId}/review/start",
@@ -217,6 +225,8 @@ public sealed class ChapterReviewEndpointTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         using var failure = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         Assert.Equal("review_invalid_output", failure.RootElement.GetProperty("code").GetString());
+        Assert.Equal(expectedReason, failure.RootElement.GetProperty("validationReason").GetString());
+        Assert.DoesNotContain("Preserved draft", failure.RootElement.GetRawText(), StringComparison.OrdinalIgnoreCase);
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<MarginDbContext>();
         Assert.Empty(await db.ChapterReviewAnswers.Where(x => x.Question.ReviewId == reviewId).ToArrayAsync(TestContext.Current.CancellationToken));
@@ -225,6 +235,9 @@ public sealed class ChapterReviewEndpointTests
         Assert.Equal(questions.Select(x => x.Text), savedReview.Questions.OrderBy(x => x.Order).Select(x => x.DraftAnswer));
         Assert.Equal(summary, savedReview.SummaryDraft);
         Assert.Null(savedReview.BatchAssessmentAttemptId);
+        Assert.Null(savedReview.BatchAssessmentInputHash);
+        Assert.Null(savedReview.BatchAssessmentLeaseExpiresAt);
+        Assert.Equal(1, factory.Ai.AssessmentCalls);
     }
 
     private sealed class ReviewApiFactory : WebApplicationFactory<Program>
@@ -289,7 +302,7 @@ public sealed class ChapterReviewEndpointTests
         public string Model => "fixture-v1";
         public Task<string> CompleteStructuredAsync(string operation, object input, CancellationToken cancellationToken)
         {
-            if (operation == "chapter_review_assessment_batch") return Task.FromResult("not json");
+            if (operation == "chapter_review_assessment_batch") return BatchAssessment(input, cancellationToken);
             if (operation != "chapter_review_assessment") return generation.CompleteStructuredAsync(operation, input, cancellationToken);
             AssessmentCalls++;
             if (mode == "malformed_json") return Task.FromResult("not json");
@@ -317,6 +330,23 @@ public sealed class ChapterReviewEndpointTests
             if (mode == "out_of_question_citation") output["sourceParagraphIds"] = new[] { OutOfQuestionCitation };
             if (mode == "malformed_citation") output["sourceParagraphIds"] = new[] { 42 };
             return Task.FromResult(JsonSerializer.Serialize(output));
+        }
+
+        private async Task<string> BatchAssessment(object input, CancellationToken cancellationToken)
+        {
+            AssessmentCalls++;
+            if (mode == "malformed_json") return "not json";
+            if (mode == "batch_null_content") return "null";
+            var raw = await generation.CompleteStructuredAsync("chapter_review_assessment_batch", input, cancellationToken);
+            var output = JsonSerializer.Deserialize<ChapterReviewBatchAssessmentOutput>(raw, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            var results = output.Results.ToArray();
+            if (mode == "batch_missing_item") results = results.Skip(1).ToArray();
+            else if (mode == "batch_duplicate_item") results[1] = results[0];
+            else if (mode == "batch_unexpected_item") results[0] = results[0] with { ItemId = Guid.NewGuid().ToString("N") };
+            else if (mode == "batch_missing_sources") results[0] = results[0] with { SourceParagraphIds = [] };
+            else if (mode == "batch_unknown_source") results[0] = results[0] with { SourceParagraphIds = [Guid.NewGuid()] };
+            else if (mode == "batch_cross_item_source") results[0] = results[0] with { SourceParagraphIds = results[1].SourceParagraphIds };
+            return JsonSerializer.Serialize(new ChapterReviewBatchAssessmentOutput(results), new JsonSerializerOptions(JsonSerializerDefaults.Web));
         }
     }
 

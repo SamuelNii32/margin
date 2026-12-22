@@ -110,6 +110,7 @@ public static class ChapterReviewEndpoints
         {
             ReviewAssessmentValidationException validation => validation.Reason,
             System.Text.Json.JsonException => "invalid_json",
+            InvalidDataException => "unclassified_invalid_data",
             _ => "invalid_assessment_output"
         };
         loggerFactory.CreateLogger("Margin.Api.ChapterReviews.Endpoints").LogWarning(

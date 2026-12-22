@@ -359,7 +359,8 @@ public sealed class ChapterReviewService
         try
         {
             var raw = await ai.CompleteStructuredAsync("chapter_review_assessment_batch", new ChapterReviewBatchAssessmentInput(inputs), ct);
-            var output = JsonSerializer.Deserialize<ChapterReviewBatchAssessmentOutput>(raw, JsonOptions) ?? throw new InvalidDataException("Review feedback returned no content.");
+            var output = JsonSerializer.Deserialize<ChapterReviewBatchAssessmentOutput>(raw, JsonOptions)
+                ?? throw new ReviewAssessmentValidationException("missing_content");
             output = ValidateBatchOutput(output, inputs, allowed);
             return await PersistBatchAsync(ownerId, bookId, reviewId, request.RequestId, batchHash, changedResponses, output, ct);
         }
@@ -404,14 +405,25 @@ public sealed class ChapterReviewService
     {
         var expected = inputs.Select(x => x.ItemId).ToHashSet(StringComparer.Ordinal);
         var byId = inputs.ToDictionary(x => x.ItemId, StringComparer.Ordinal);
-        if (output.Results is null || output.Results.Count != inputs.Count || output.Results.Any(x => x is null || string.IsNullOrWhiteSpace(x.ItemId))
-            || output.Results.Select(x => x.ItemId).Distinct(StringComparer.Ordinal).Count() != inputs.Count
-            || !output.Results.Select(x => x.ItemId).ToHashSet(StringComparer.Ordinal).SetEquals(expected))
-            throw new InvalidDataException("Review feedback did not match every submitted response.");
-        if (inputs.Any(x => x.SourceParagraphIds is null || x.SourceParagraphIds.Count == 0 || x.SourceParagraphIds.Any(id => !allowed.Contains(id)))
-            || output.Results.Any(result => result.SourceParagraphIds is null || result.SourceParagraphIds.Count == 0
-                || result.SourceParagraphIds.Any(id => !allowed.Contains(id) || !byId[result.ItemId].SourceParagraphIds.Contains(id))))
-            throw new InvalidDataException("Review feedback cited a source outside this section.");
+        if (output.Results is null) throw new ReviewAssessmentValidationException("missing_results");
+        if (output.Results.Any(x => x is null)) throw new ReviewAssessmentValidationException("missing_result");
+        if (output.Results.Any(x => string.IsNullOrWhiteSpace(x.ItemId)))
+            throw new ReviewAssessmentValidationException("missing_item_id");
+        var returnedIds = output.Results.Select(x => x.ItemId).ToArray();
+        if (returnedIds.Distinct(StringComparer.Ordinal).Count() != returnedIds.Length)
+            throw new ReviewAssessmentValidationException("duplicate_item_id");
+        if (returnedIds.Any(id => !expected.Contains(id)))
+            throw new ReviewAssessmentValidationException("unexpected_item_id");
+        if (expected.Any(id => !returnedIds.Contains(id, StringComparer.Ordinal)))
+            throw new ReviewAssessmentValidationException("missing_item_id");
+        if (inputs.Any(x => x.SourceParagraphIds is null || x.SourceParagraphIds.Count == 0 || x.SourceParagraphIds.Any(id => !allowed.Contains(id))))
+            throw new ReviewAssessmentValidationException("invalid_expected_source_paragraph_ids");
+        if (output.Results.Any(result => result.SourceParagraphIds is null || result.SourceParagraphIds.Count == 0))
+            throw new ReviewAssessmentValidationException("missing_source_paragraph_ids");
+        if (output.Results.Any(result => result.SourceParagraphIds.Any(id => !allowed.Contains(id))))
+            throw new ReviewAssessmentValidationException("unknown_source_paragraph_id");
+        if (output.Results.Any(result => result.SourceParagraphIds.Any(id => !byId[result.ItemId].SourceParagraphIds.Contains(id))))
+            throw new ReviewAssessmentValidationException("source_paragraph_id_outside_item");
         output = output with { Results = output.Results.Select(result => SanitizeAssessmentProse(result, allowed)).ToArray() };
         var normalized = new List<ChapterReviewBatchAssessmentResult>(output.Results.Count);
         foreach (var result in output.Results)

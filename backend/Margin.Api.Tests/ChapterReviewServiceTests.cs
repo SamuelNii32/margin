@@ -463,18 +463,28 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("missing")]
-    [InlineData("duplicate")]
-    [InlineData("unexpected")]
-    public async Task Batch_rejects_missing_duplicate_or_unexpected_result_ids_atomically(string mode)
+    [InlineData("null_content", "missing_content")]
+    [InlineData("missing_results", "missing_results")]
+    [InlineData("null_result", "missing_result")]
+    [InlineData("blank_item_id", "missing_item_id")]
+    [InlineData("missing", "missing_item_id")]
+    [InlineData("duplicate", "duplicate_item_id")]
+    [InlineData("unexpected", "unexpected_item_id")]
+    public async Task Batch_rejects_invalid_result_identity_with_a_fixed_reason_atomically(string mode, string expectedReason)
     {
         var ai = new InvalidBatchAiClient(mode);
         await using var db = new MarginDbContext(options);
         var service = new ChapterReviewService(db, ai, TimeProvider.System);
         var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
-        await Assert.ThrowsAsync<InvalidDataException>(() => service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken));
+        var exception = await Assert.ThrowsAsync<ReviewAssessmentValidationException>(() => service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken));
+        Assert.Equal(expectedReason, exception.Reason);
         Assert.Empty(await db.ChapterReviewAnswers.ToArrayAsync(TestContext.Current.CancellationToken));
         Assert.Empty(await db.ChapterReviewSummaryAttempts.ToArrayAsync(TestContext.Current.CancellationToken));
+        db.ChangeTracker.Clear();
+        var unchanged = await db.ChapterReviews.SingleAsync(x => x.Id == review!.Id, TestContext.Current.CancellationToken);
+        Assert.Null(unchanged.BatchAssessmentAttemptId);
+        Assert.Null(unchanged.BatchAssessmentInputHash);
+        Assert.Null(unchanged.BatchAssessmentLeaseExpiresAt);
         Assert.Equal(1, ai.BatchCalls);
     }
 
@@ -631,24 +641,69 @@ public sealed class ChapterReviewServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("invalid_status")]
-    [InlineData("missing_understanding")]
-    [InlineData("invalid_citation")]
-    [InlineData("cross_item_citation")]
-    public async Task Batch_still_rejects_invalid_essential_assessment_atomically(string mode)
+    [InlineData("invalid_status", "invalid_understanding_status")]
+    [InlineData("missing_understanding", "missing_understanding_feedback")]
+    [InlineData("invalid_citation", "unknown_source_paragraph_id")]
+    [InlineData("cross_item_citation", "source_paragraph_id_outside_item")]
+    public async Task Batch_still_rejects_invalid_essential_assessment_atomically(string mode, string expectedReason)
     {
         var ai = new OptionalWritingFeedbackAiClient(mode);
         await using var db = new MarginDbContext(options);
         var service = new ChapterReviewService(db, ai, TimeProvider.System);
         var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
 
-        await Assert.ThrowsAnyAsync<Exception>(() => service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken));
+        var exception = await Assert.ThrowsAsync<ReviewAssessmentValidationException>(() => service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken));
+        Assert.Equal(expectedReason, exception.Reason);
         var reopened = await service.GetAsync(owner, bookId, review!.Id, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, ai.BatchCalls);
         Assert.All(reopened!.Questions, question => Assert.Null(question.SubmittedText));
         Assert.Null(reopened.Summary.SubmittedText);
         Assert.NotEqual("completed", reopened.Status);
+    }
+
+    [Fact]
+    public async Task Invalid_batch_revision_preserves_prior_feedback_and_retries_only_when_explicitly_resubmitted()
+    {
+        var initialAi = new DeterministicTestAiClient();
+        Guid reviewId;
+        Guid questionId;
+        string savedText;
+        string savedFeedback;
+        await using (var setup = new MarginDbContext(options))
+        {
+            var service = new ChapterReviewService(setup, initialAi, TimeProvider.System);
+            var review = await service.StartAsync(owner, bookId, chapterId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+            review = await service.SubmitBatchAsync(owner, bookId, review!.Id, Batch(review), TestContext.Current.CancellationToken);
+            reviewId = review!.Id;
+            questionId = review.Questions[0].Id;
+            savedText = review.Questions[0].SubmittedText!;
+            savedFeedback = review.Questions[0].Feedback!.UnderstandingFeedback;
+        }
+
+        var invalidAi = new OptionalWritingFeedbackAiClient("invalid_status");
+        await using var db = new MarginDbContext(options);
+        var resumed = new ChapterReviewService(db, invalidAi, TimeProvider.System);
+        var request = new SubmitReviewBatchRequest(Guid.NewGuid(),
+            [new("question", questionId, "A revised response that should not replace saved work until validation succeeds.", Guid.NewGuid(), 0)]);
+
+        var first = await Assert.ThrowsAsync<ReviewAssessmentValidationException>(() =>
+            resumed.SubmitBatchAsync(owner, bookId, reviewId, request, TestContext.Current.CancellationToken));
+        Assert.Equal("invalid_understanding_status", first.Reason);
+        var reopened = await resumed.GetAsync(owner, bookId, reviewId, TestContext.Current.CancellationToken);
+        Assert.Equal(savedText, reopened!.Questions[0].SubmittedText);
+        Assert.Equal(savedFeedback, reopened.Questions[0].Feedback!.UnderstandingFeedback);
+        Assert.Equal(1, invalidAi.BatchCalls);
+        db.ChangeTracker.Clear();
+        var stored = await db.ChapterReviews.SingleAsync(x => x.Id == reviewId, TestContext.Current.CancellationToken);
+        Assert.Null(stored.BatchAssessmentAttemptId);
+        Assert.Null(stored.BatchAssessmentInputHash);
+        Assert.Null(stored.BatchAssessmentLeaseExpiresAt);
+
+        var explicitRetry = await Assert.ThrowsAsync<ReviewAssessmentValidationException>(() =>
+            resumed.SubmitBatchAsync(owner, bookId, reviewId, request, TestContext.Current.CancellationToken));
+        Assert.Equal("invalid_understanding_status", explicitRetry.Reason);
+        Assert.Equal(2, invalidAi.BatchCalls);
     }
 
     [Fact]
@@ -1459,15 +1514,19 @@ public sealed class ChapterReviewServiceTests : IDisposable
             var raw = await inner.CompleteStructuredAsync(operation, input, cancellationToken);
             if (operation != "chapter_review_assessment_batch") return raw;
             BatchCalls++;
+            if (mode == "null_content") return "null";
+            if (mode == "missing_results") return "{}";
             using var document = JsonDocument.Parse(raw);
-            var results = document.RootElement.GetProperty("results").EnumerateArray().Select(x => x.Clone()).ToList();
+            List<object?> results = document.RootElement.GetProperty("results").EnumerateArray()
+                .Select<JsonElement, object?>(x => JsonSerializer.Deserialize<Dictionary<string, object?>>(x.GetRawText())!).ToList();
+            if (mode == "null_result") results[0] = null;
             if (mode == "missing") results.RemoveAt(0);
             else if (mode == "duplicate") results[1] = results[0];
-            else
+            else if (mode == "blank_item_id") ((Dictionary<string, object?>)results[0]!)!["itemId"] = " ";
+            else if (mode == "unexpected")
             {
-                var changed = JsonSerializer.Deserialize<Dictionary<string, object?>>(results[0].GetRawText())!;
+                var changed = (Dictionary<string, object?>)results[0]!;
                 changed["itemId"] = Guid.NewGuid().ToString("N");
-                results[0] = JsonSerializer.SerializeToElement(changed);
             }
             return JsonSerializer.Serialize(new { results });
         }
