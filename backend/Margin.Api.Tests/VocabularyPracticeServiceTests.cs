@@ -221,6 +221,64 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Inclusive_range_uses_paragraph_boundaries_deduplicates_senses_and_rejects_reversed_or_foreign_scopes()
+    {
+        await SeedBookAndNotesAsync();
+        await using var db = NewDb();
+        var firstParagraph = await db.Paragraphs.SingleAsync(x => x.BookId == bookId, TestContext.Current.CancellationToken);
+        var middleParagraph = new Paragraph { Id = Guid.NewGuid(), BookId = bookId, ReadingOrder = 10, PageNumber = 2, PageParagraphIndex = 0, Text = "Middle." };
+        var lastParagraph = new Paragraph { Id = Guid.NewGuid(), BookId = bookId, ReadingOrder = 20, PageNumber = 3, PageParagraphIndex = 0, Text = "Last." };
+        var first = new Chapter { Id = Guid.NewGuid(), BookId = bookId, Order = 0, Title = "Opening", StartParagraphId = firstParagraph.Id, StartReadingOrder = 0, EndReadingOrder = 0 };
+        var middle = new Chapter { Id = Guid.NewGuid(), BookId = bookId, Order = 1, Title = "Middle", StartParagraphId = middleParagraph.Id, StartReadingOrder = 10, EndReadingOrder = 10 };
+        var last = new Chapter { Id = Guid.NewGuid(), BookId = bookId, Order = 2, Title = "Last", StartParagraphId = lastParagraph.Id, StartReadingOrder = 20, EndReadingOrder = 20 };
+        db.AddRange(middleParagraph, lastParagraph, first, middle, last,
+            Note(middleParagraph.Id, "middle", "one sense", "Middle example.", VocabularyGenerationStatus.Ready),
+            Note(middleParagraph.Id, "middle", "one sense", "Duplicate example.", VocabularyGenerationStatus.Ready, 5),
+            Note(middleParagraph.Id, "middle", "another sense", "Another example.", VocabularyGenerationStatus.Ready, 10),
+            Note(lastParagraph.Id, "last", "outside the range", "Last example.", VocabularyGenerationStatus.Ready));
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var service = Service(db, out _);
+
+        var eligibility = await service.GetEligibilityAsync(owner, bookId,
+            new(StartSectionId: first.Id, EndSectionId: middle.Id), TestContext.Current.CancellationToken);
+        var session = await service.StartAsync(owner, bookId,
+            new(null, 5, Guid.NewGuid(), "written", first.Id, middle.Id), TestContext.Current.CancellationToken);
+
+        Assert.Equal(4, eligibility!.EligibleCount); // bank, calm, and two distinct contextual senses of middle
+        Assert.Equal(4, session!.Items.Count);
+        Assert.DoesNotContain(session.Items, item => item.SelectedText == "last");
+        Assert.Equal("Opening through Middle", session.ScopeTitle);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.GetEligibilityAsync(owner, bookId,
+            new(StartSectionId: last.Id, EndSectionId: first.Id), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.GetEligibilityAsync(owner, bookId,
+            new(StartSectionId: first.Id, EndSectionId: Guid.NewGuid()), TestContext.Current.CancellationToken));
+        Assert.Null(await service.GetEligibilityAsync(Guid.NewGuid(), bookId,
+            new(StartSectionId: first.Id, EndSectionId: middle.Id), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Range_session_resume_keeps_snapshot_after_saved_sections_change()
+    {
+        await SeedBookAndNotesAsync();
+        await using var db = NewDb();
+        var paragraph = await db.Paragraphs.SingleAsync(x => x.BookId == bookId, TestContext.Current.CancellationToken);
+        var section = new Chapter { Id = Guid.NewGuid(), BookId = bookId, Order = 0, Title = "Original section", StartParagraphId = paragraph.Id, StartReadingOrder = 0, EndReadingOrder = 0 };
+        db.Chapters.Add(section);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var service = Service(db, out _);
+        var requestId = Guid.NewGuid();
+        var created = await service.StartAsync(owner, bookId,
+            new(null, 3, requestId, "written", section.Id, section.Id), TestContext.Current.CancellationToken);
+        db.Chapters.Remove(section);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var resumed = await service.GetAsync(owner, bookId, created!.Id, TestContext.Current.CancellationToken);
+
+        Assert.Equal(created.Items.Select(x => x.Id), resumed!.Items.Select(x => x.Id));
+        Assert.Equal("Original section", resumed.ScopeTitle);
+    }
+
+    [Fact]
     public async Task Consecutive_new_sessions_rotate_targets_but_same_request_resumes_exact_order()
     {
         await SeedBookAndNotesAsync();
@@ -383,6 +441,31 @@ public sealed class VocabularyPracticeServiceTests : IDisposable
         Assert.Equal(1, ai.Calls);
         var retried = await service.RetryQuizAsync(owner, bookId, session.Id, TestContext.Current.CancellationToken);
         Assert.Equal("ready", retried!.QuizGenerationStatus); Assert.Equal(2, ai.Calls);
+    }
+
+    [Fact]
+    public async Task Pending_quiz_requires_explicit_retry_and_only_an_expired_reservation_generates_again()
+    {
+        await SeedBookAndNotesAsync();
+        await using var db = NewDb();
+        var service = Service(db, out var ai);
+        var session = await service.StartAsync(owner, bookId, new(null, 10, Guid.NewGuid(), "quickQuiz"), TestContext.Current.CancellationToken);
+        var stored = await db.VocabularyPracticeSessions.SingleAsync(x => x.Id == session!.Id, TestContext.Current.CancellationToken);
+        stored.QuizGenerationStatus = QuizGenerationStatus.Pending;
+        stored.QuizGenerationAttemptId = Guid.NewGuid();
+        stored.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        _ = await service.GetAsync(owner, bookId, session!.Id, TestContext.Current.CancellationToken);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RetryQuizAsync(owner, bookId, session.Id, TestContext.Current.CancellationToken));
+        Assert.Equal(1, ai.Calls);
+
+        await db.VocabularyPracticeSessions.Where(x => x.Id == session.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, DateTimeOffset.UtcNow.AddMinutes(-20)), TestContext.Current.CancellationToken);
+        var retried = await service.RetryQuizAsync(owner, bookId, session.Id, TestContext.Current.CancellationToken);
+
+        Assert.Equal("ready", retried!.QuizGenerationStatus);
+        Assert.Equal(2, ai.Calls);
     }
 
     [Fact]

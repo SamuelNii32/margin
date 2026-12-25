@@ -1,0 +1,8 @@
+.fixture-nav { display: flex; gap: 8px; width: min(760px, calc(100% - 32px)); margin: 12px auto 20px; overflow-x: auto; }
+.fixture-nav button { min-height: 44px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--ink); padding: 8px 14px; white-space: nowrap; }
+.fixture-nav button[aria-current="page"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.vocabulary-fixture-grid { display: grid; grid-template-columns: minmax(0, 760px); justify-content: center; width: min(100%, 820px); margin: 0 auto; }
+.vocabulary-fixture-grid .fixture-page { min-width: 0; justify-self: center; }
+.fixture-state-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.fixture-targets { margin: 0; padding-left: 24px; display: grid; gap: 10px; }
+@media (max-width: 600px) { .fixture-nav { width: calc(100% - 32px); } .vocabulary-fixture-grid { grid-template-columns: 1fr; width: 100%; } }

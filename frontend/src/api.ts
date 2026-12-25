@@ -137,15 +137,20 @@ export const getVocabularyNotes = (bookId: string) => request<VocabularyNote[]>(
 export const deleteVocabularyNote = (bookId: string, noteId: string) =>
   request<void>(`/api/books/${bookId}/vocabulary-notes/${noteId}`, { method: 'DELETE' })
 
-export const startVocabularyPractice = (bookId: string, sectionId: string | undefined, count: 3 | 5 | 10 | 15, requestId: string, mode: 'written' | 'quickQuiz') =>
-  request<VocabularyPracticeSession>(`/api/books/${bookId}/vocabulary-practice/sessions`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sectionId, count, requestId, mode }),
+export interface VocabularyPracticeScopeRequest { sectionId?: string; startSectionId?: string; endSectionId?: string }
+export const getVocabularyPracticeEligibility = (bookId: string, scope: VocabularyPracticeScopeRequest) =>
+  request<{ eligibleCount: number; scopeTitle: string }>(`/api/books/${bookId}/vocabulary-practice/eligibility`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope),
   })
-export const replaceVocabularyPractice = (bookId: string, previousSessionId: string, sectionId: string | undefined,
+export const startVocabularyPractice = (bookId: string, scope: VocabularyPracticeScopeRequest, count: 3 | 5 | 10 | 15, requestId: string, mode: 'written' | 'quickQuiz') =>
+  request<VocabularyPracticeSession>(`/api/books/${bookId}/vocabulary-practice/sessions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...scope, count, requestId, mode }),
+  })
+export const replaceVocabularyPractice = (bookId: string, previousSessionId: string, scope: VocabularyPracticeScopeRequest,
   count: 3 | 5 | 10 | 15, requestId: string, mode: 'written' | 'quickQuiz') =>
   request<VocabularyPracticeSession>(`/api/books/${bookId}/vocabulary-practice/sessions/replace`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ previousSessionId, sectionId, count, requestId, mode }),
+    body: JSON.stringify({ previousSessionId, ...scope, count, requestId, mode }),
   })
 export const getVocabularyPractice = (bookId: string, sessionId: string) =>
   request<VocabularyPracticeSession>(`/api/books/${bookId}/vocabulary-practice/sessions/${sessionId}`)

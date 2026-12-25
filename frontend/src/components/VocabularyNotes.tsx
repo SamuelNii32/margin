@@ -1,11 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { deleteVocabularyNote, getBook, getVocabularyNotes, getVocabularyPractice, replaceVocabularyPractice, retryVocabularyQuiz, retryVocabularyQuizSave, retryVocabularyWrittenBatchSave, retryVocabularyWrittenSave, skipVocabularyWritten, startVocabularyPractice, startVocabularyWritten, submitVocabularyRecognition, submitVocabularyWritten, submitVocabularyWrittenBatch } from '../api'
+import { ApiError, deleteVocabularyNote, getBook, getVocabularyNotes, getVocabularyPractice, getVocabularyPracticeEligibility, replaceVocabularyPractice, retryVocabularyQuiz, retryVocabularyQuizSave, retryVocabularyWrittenBatchSave, retryVocabularyWrittenSave, skipVocabularyWritten, startVocabularyPractice, startVocabularyWritten, submitVocabularyRecognition, submitVocabularyWritten, submitVocabularyWrittenBatch } from '../api'
 import type { BookDetail, VocabularyNote, VocabularyPracticeItem, VocabularyPracticeSession, VocabularyWrittenAttempt } from '../types'
 import { nextUnanswered, practiceCounts } from '../vocabularyPracticeState'
 import { completeWrittenDraft as completeDraft, readWrittenDraft as readDraft, saveWrittenDraft, writtenDraftStorageKey } from '../writtenPracticeDrafts'
 import { WrittenFeedback } from './WrittenFeedback'
 import { WrittenPracticeResults } from './WrittenPracticeResults'
 import { migrateLegacyBookDeviceState } from '../auth'
+import { allVocabularyScope, notesInVocabularyScope, vocabularyScopeError, vocabularyScopeRequest, type VocabularyScopeSelection } from '../vocabularyScope'
+import { VocabularyScopeControls } from './VocabularyScopeControls'
 
 const PdfPreview = lazy(() => import('./PdfPreview'))
 interface Props { accountId: string; bookId: string; onBack: () => void; onBooks: () => void }
@@ -15,6 +17,7 @@ const selectedWritten = (session: VocabularyPracticeSession) => session.items.fi
 const latestAttempt = (item: VocabularyPracticeItem) => item.writtenAttempts.at(-1)
 const writtenFinished = (item: VocabularyPracticeItem) => item.writtenSkipped || item.writtenAttempts.some(attempt => attempt.status === 'ready')
 const practiceStorageKey = (accountId: string, bookId: string) => `margin:vocabulary-practice:${accountId}:${bookId}`
+const pendingPracticeStorageKey = (accountId: string, bookId: string) => `margin:vocabulary-practice-pending:${accountId}:${bookId}`
 const viewForSession = (session: VocabularyPracticeSession): PracticeView => session.mode === 'written'
   ? session.status === 'completed' ? 'results' : 'written'
   : session.mode === 'quickQuiz'
@@ -26,13 +29,19 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
   const savedPracticeKey = practiceStorageKey(accountId, bookId)
   const [book, setBook] = useState<BookDetail>()
   const [notes, setNotes] = useState<VocabularyNote[]>([])
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [view, setView] = useState<PracticeView>('notes')
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<string>()
   const [previewPage, setPreviewPage] = useState<number | null>(null)
   const [practice, setPractice] = useState<VocabularyPracticeSession>()
   const [practiceLoading, setPracticeLoading] = useState(false)
-  const [practiceScope, setPracticeScope] = useState('')
+  const [resumeUnavailable, setResumeUnavailable] = useState(false)
+  const [resumeAttempt, setResumeAttempt] = useState(0)
+  const [practiceScope, setPracticeScope] = useState<VocabularyScopeSelection>(allVocabularyScope)
+  const [eligiblePracticeCount, setEligiblePracticeCount] = useState<number>()
+  const [eligibilityLoading, setEligibilityLoading] = useState(false)
+  const [eligibilityError, setEligibilityError] = useState('')
   const [practiceMode, setPracticeMode] = useState<'written' | 'quickQuiz'>('written')
   const [practiceCount, setPracticeCount] = useState<3 | 5 | 10 | 15>(3)
   const [practiceBusy, setPracticeBusy] = useState(false)
@@ -49,7 +58,7 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
   const [writtenOverview, setWrittenOverview] = useState(false)
   const [writtenDraftVersion, setWrittenDraftVersion] = useState(0)
   const [noteSearch, setNoteSearch] = useState('')
-  const [noteSection, setNoteSection] = useState('all')
+  const [noteScope, setNoteScope] = useState<VocabularyScopeSelection>(allVocabularyScope)
   const [expandedNotes, setExpandedNotes] = useState<Set<string>>(() => new Set())
   const transitionHeading = useRef<HTMLHeadingElement>(null)
   const resultsScrollPosition = useRef(0)
@@ -59,6 +68,7 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
   const submissionIds = useRef(new Map<string, string>())
   const writtenSubmissionIds = useRef(new Map<string, string>())
   const writtenBatchId = useRef<string | undefined>(undefined)
+  const pendingPracticeKey = pendingPracticeStorageKey(accountId, bookId)
 
   useEffect(() => {
     let active = true
@@ -69,31 +79,55 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
       }
     }).catch(reason => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load vocabulary notes.') })
     return () => { active = false }
-  }, [accountId, bookId])
+  }, [accountId, bookId, loadAttempt])
 
   useEffect(() => {
     if (!book) return
-    const sessionId = localStorage.getItem(savedPracticeKey)
+    const savedSessionId = localStorage.getItem(savedPracticeKey)
+    const pendingSessionId = localStorage.getItem(pendingPracticeKey)
+    const sessionId = pendingSessionId ?? savedSessionId
     if (!sessionId) return
     let active = true
     setPracticeLoading(true)
-    getVocabularyPractice(bookId, sessionId).then(value => {
+    const applySession = (value: VocabularyPracticeSession) => {
       if (!active) return
       if (value.status === 'abandoned') {
         localStorage.removeItem(savedPracticeKey)
+        localStorage.removeItem(pendingPracticeKey)
         setPractice(undefined)
         setView('notes')
         return
       }
       setPractice(value)
+      setResumeUnavailable(false)
+      localStorage.setItem(savedPracticeKey, value.id)
+      localStorage.removeItem(pendingPracticeKey)
       setReviewingItemId(undefined)
       setView('notes')
-    }).catch(() => {
-      localStorage.removeItem(savedPracticeKey)
-      if (active) setError('The saved practice session could not be reopened.')
-    }).finally(() => { if (active) setPracticeLoading(false) })
+    }
+    const openSavedPractice = async () => {
+      try { applySession(await getVocabularyPractice(bookId, sessionId)) }
+      catch (reason) {
+        if (reason instanceof ApiError && reason.status === 404 && pendingSessionId) {
+          localStorage.removeItem(pendingPracticeKey)
+          if (savedSessionId) {
+            try { applySession(await getVocabularyPractice(bookId, savedSessionId)); return }
+            catch (savedReason) { reason = savedReason }
+          }
+        }
+        if (reason instanceof ApiError && reason.status === 404) {
+          localStorage.removeItem(savedPracticeKey)
+          setResumeUnavailable(false)
+        } else setResumeUnavailable(true)
+        if (active) setError(reason instanceof ApiError && reason.status === 404
+          ? 'That saved practice session is no longer available. You can start a new one.'
+          : 'Margin could not reach your saved practice session. Your resume reference is safe; check your connection and try again.')
+      }
+      finally { if (active) setPracticeLoading(false) }
+    }
+    void openSavedPractice()
     return () => { active = false }
-  }, [book?.id, bookId, savedPracticeKey])
+  }, [book?.id, bookId, pendingPracticeKey, resumeAttempt, savedPracticeKey])
 
   const writtenItems = practice ? selectedWritten(practice) : []
   const currentWrittenItem = practice && practice.writtenStartedAt
@@ -145,19 +179,38 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
     return [...map.values()].sort((a, b) => a.order - b.order)
   }, [notes])
 
+  const scopedNotes = useMemo(() => book ? notesInVocabularyScope(notes, book, noteScope) : [], [book, notes, noteScope])
   const filteredGroups = useMemo(() => {
     const query = noteSearch.trim().toLocaleLowerCase()
-    return groups.filter(group => noteSection === 'all' || group.key === noteSection).map(group => ({
+    const scopedIds = new Set(scopedNotes.map(note => note.id))
+    return groups.map(group => ({
       ...group,
-      notes: group.notes.filter(note => !query || note.selectedText.toLocaleLowerCase().includes(query)),
+      notes: group.notes.filter(note => scopedIds.has(note.id) && (!query || note.selectedText.toLocaleLowerCase().includes(query))),
     })).filter(group => group.notes.length > 0)
-  }, [groups, noteSearch, noteSection])
+  }, [groups, noteSearch, scopedNotes])
   const matchingNoteCount = filteredGroups.reduce((total, group) => total + group.notes.length, 0)
-  const eligiblePracticeCount = useMemo(() => {
-    const scoped = practiceScope ? notes.filter(note => note.sectionId === practiceScope) : notes
-    return new Set(scoped.map(note => `${note.selectedText.trim().toLocaleLowerCase()}\n${note.contextualMeaning.trim().toLocaleLowerCase()}`)).size
-  }, [notes, practiceScope])
-  const actualPracticeCount = Math.min(practiceCount, eligiblePracticeCount)
+  const practiceScopeValidation = book ? vocabularyScopeError(book, practiceScope) : undefined
+  const actualPracticeCount = Math.min(practiceCount, eligiblePracticeCount ?? 0)
+
+  useEffect(() => {
+    if (!book || view !== 'setup') return
+    if (practiceScopeValidation) {
+      setEligiblePracticeCount(undefined); setEligibilityError(practiceScopeValidation); setEligibilityLoading(false); return
+    }
+    let active = true
+    setEligibilityLoading(true); setEligibilityError('')
+    getVocabularyPracticeEligibility(bookId, vocabularyScopeRequest(practiceScope)).then(result => {
+      if (active) setEligiblePracticeCount(result.eligibleCount)
+    }).catch(reason => {
+      if (active) {
+        setEligiblePracticeCount(undefined)
+        setEligibilityError(reason instanceof ApiError && reason.status === 400
+          ? reason.message
+          : 'Margin could not check this scope. Your selection is still here.')
+      }
+    }).finally(() => { if (active) setEligibilityLoading(false) })
+    return () => { active = false }
+  }, [book, bookId, practiceScope, practiceScopeValidation, view])
 
   const toggleNote = (noteId: string) => setExpandedNotes(current => {
     const next = new Set(current)
@@ -195,18 +248,21 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
   const startPractice = async (replacementConfirmed = false) => {
     const replacesUnfinished = startingNewPractice && practice && practice.status !== 'completed'
     if (replacesUnfinished && !replacementConfirmed) { setConfirmReplacement(true); setError(''); return }
-    if (actionInFlight.current) return
+    if (actionInFlight.current || practiceScopeValidation || eligibilityLoading || eligiblePracticeCount === undefined || eligiblePracticeCount === 0) return
     actionInFlight.current = true
     setPracticeBusy(true); setError('')
     try {
       const requestId = startRequestId.current ?? crypto.randomUUID()
       startRequestId.current = requestId
+      localStorage.setItem(pendingPracticeKey, requestId)
+      const scope = vocabularyScopeRequest(practiceScope)
       const session = replacesUnfinished
-        ? await replaceVocabularyPractice(bookId, practice.id, practiceScope || undefined, practiceCount, requestId, practiceMode)
-        : await startVocabularyPractice(bookId, practiceScope || undefined, practiceCount, requestId, practiceMode)
+        ? await replaceVocabularyPractice(bookId, practice.id, scope, practiceCount, requestId, practiceMode)
+        : await startVocabularyPractice(bookId, scope, practiceCount, requestId, practiceMode)
       setPractice(session); setView(viewForSession(session)); setAnswer(''); setReviewingItemId(undefined); startRequestId.current = undefined
       setStartingNewPractice(false); setConfirmReplacement(false)
       localStorage.setItem(savedPracticeKey, session.id)
+      localStorage.removeItem(pendingPracticeKey)
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not start practice.') }
     finally { actionInFlight.current = false; setPracticeBusy(false) }
   }
@@ -267,6 +323,7 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
   const finishPractice = () => {
     setPractice(undefined); setReviewingItemId(undefined); setView('notes')
     localStorage.removeItem(savedPracticeKey)
+    localStorage.removeItem(pendingPracticeKey)
   }
 
   const beginWritten = async () => {
@@ -406,7 +463,7 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
     <header className="sub-header overview-header"><button className="back" onClick={onBooks}>← My books</button><span className="wordmark">Margin</span><span aria-hidden="true" /></header>
     <main className="center-state">
       <p role={error ? 'alert' : 'status'}>{error || 'Opening vocabulary notes…'}</p>
-      {error && <button className="primary" onClick={onBooks}>My books</button>}
+      {error && <div className="practice-actions"><button className="primary" onClick={() => { setError(''); setLoadAttempt(value => value + 1) }}>Try again</button><button className="text-button" onClick={onBooks}>My books</button></div>}
     </main>
   </div>
 
@@ -427,13 +484,15 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
         ? <><button className="primary" onClick={openPractice} disabled={practiceLoading}>{practiceLoading ? 'Opening…' : practice.status === 'completed' ? 'View results' : 'Resume practice'}</button>{notes.length > 0 && <button className="secondary-button" onClick={openNewPractice} disabled={practiceLoading}>Start new practice</button>}</>
         : <button className="primary" onClick={openNewPractice} disabled={practiceLoading}>{practiceLoading ? 'Opening…' : 'Start practice'}</button>}</div>}</div></div>
       {error && <p className="inline-error" role="alert">{error}</p>}
+      {resumeUnavailable && <div className="scope-status is-error" role="alert"><strong>Saved practice is still available</strong><p>Margin could not reach it. Your resume reference and drafts have not been removed.</p><button className="secondary-button" disabled={practiceLoading} onClick={() => { setPracticeLoading(true); setError(''); setResumeAttempt(value => value + 1) }}>{practiceLoading ? 'Checking…' : 'Check saved practice'}</button></div>}
       {notes.length === 0 && <div className="empty-notes"><h2>No saved vocabulary yet</h2><p>Select a word or short phrase while reading, then choose Explain.</p></div>}
       {notes.length > 0 && <div className="notes-tools">
         <label className="notes-search">Search saved words<input type="search" value={noteSearch} onChange={event => setNoteSearch(event.target.value)} placeholder="Search words or phrases" /></label>
-        <label>Chapter or reading section<select value={noteSection} onChange={event => setNoteSection(event.target.value)}><option value="all">All</option>{groups.map(group => <option key={group.key} value={group.key}>{group.title}</option>)}</select></label>
+        <VocabularyScopeControls book={book} idPrefix="notes-scope" value={noteScope} onChange={setNoteScope} legend="Show notes from" />
+        {vocabularyScopeError(book, noteScope) && <p className="scope-validation" role="alert">{vocabularyScopeError(book, noteScope)}</p>}
         <p className="notes-match-count" aria-live="polite"><strong>{matchingNoteCount}</strong> matching saved {matchingNoteCount === 1 ? 'word' : 'words'}</p>
       </div>}
-      {notes.length > 0 && matchingNoteCount === 0 && <div className="empty-notes notes-no-results"><h2>No matching vocabulary</h2><p>Try a different saved word or choose another section.</p><button className="text-button" onClick={() => { setNoteSearch(''); setNoteSection('all') }}>Clear search and filter</button></div>}
+      {notes.length > 0 && matchingNoteCount === 0 && <div className="empty-notes notes-no-results"><h2>No matching vocabulary</h2><p>No saved words match this search and scope. Margin will not include words from another section.</p><button className="text-button" onClick={() => { setNoteSearch(''); setNoteScope(allVocabularyScope()) }}>Clear search and scope</button></div>}
       {filteredGroups.map(group => <section className="notes-group" key={group.key}>
         <h2>{group.title}</h2>
         <div className="note-list">{group.notes.map(note => {
@@ -460,7 +519,8 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
       <section className="practice-setup" aria-labelledby="practice-setup-title">
         <div><p className="eyebrow">Optional practice</p><h1 id="practice-setup-title" ref={transitionHeading} tabIndex={-1}>Choose what to practise</h1><p>Margin uses only explanations you explicitly saved. If there are fewer saved words in your choice, your session will be shorter.</p></div>
         {error && <p className="inline-error" role="alert">{error}</p>}
-        <label>Book or section<select value={practiceScope} onChange={event => setPracticeScope(event.target.value)}><option value="">Whole book</option>{groups.filter(group => group.notes.some(note => note.sectionId)).map(group => <option key={`${group.order}-${group.title}`} value={group.notes.find(note => note.sectionId)?.sectionId}>{group.title}</option>)}</select></label>
+        <VocabularyScopeControls book={book} idPrefix="practice-scope" value={practiceScope} onChange={setPracticeScope} legend="Practise vocabulary from" />
+        {eligibilityError && <div className="scope-status is-error" role="alert"><strong>Check this scope</strong><p>{eligibilityError}</p><button className="text-button" onClick={() => setPracticeScope(current => ({ ...current }))}>Check again</button></div>}
         <fieldset className="practice-mode-options"><legend>Practice mode</legend>
           <label><input type="radio" name="practice-mode" checked={practiceMode === 'written'} onChange={() => { setPracticeMode('written'); setPracticeCount(3) }} /><span><strong>Write and explain</strong><small>Explain each meaning in your own words and write an original sentence.</small></span></label>
           <label><input type="radio" name="practice-mode" checked={practiceMode === 'quickQuiz'} onChange={() => { setPracticeMode('quickQuiz'); setPracticeCount(10) }} /><span><strong>Quick quiz</strong><small>Choose the missing word or phrase from four answers.</small></span></label>
@@ -468,13 +528,15 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
         <fieldset><legend>Number of words</legend>{practiceMode === 'written' ? <>
           <label><input type="radio" checked={practiceCount === 3} onChange={() => setPracticeCount(3)} /> 3 words</label><label><input type="radio" checked={practiceCount === 5} onChange={() => setPracticeCount(5)} /> 5 words</label><label><input type="radio" checked={practiceCount === 10} onChange={() => setPracticeCount(10)} /> 10 words</label>
         </> : <><label><input type="radio" checked={practiceCount === 10} onChange={() => setPracticeCount(10)} /> 10 words</label><label><input type="radio" checked={practiceCount === 15} onChange={() => setPracticeCount(15)} /> 15 words</label></>}</fieldset>
-        <p className="practice-actual-count" role="status">This session will use <strong>{actualPracticeCount}</strong> saved {actualPracticeCount === 1 ? 'word' : 'words'}.</p>
+        {!eligibilityError && <div className="scope-status" role="status" aria-live="polite"><strong>{eligibilityLoading ? 'Checking saved vocabulary…' : eligiblePracticeCount === undefined ? 'Eligible vocabulary unavailable' : `${eligiblePracticeCount} eligible ${eligiblePracticeCount === 1 ? 'word/sense' : 'words/senses'}`}</strong>
+          {!eligibilityLoading && eligiblePracticeCount !== undefined && <p>{eligiblePracticeCount === 0 ? 'Save vocabulary in this scope before starting practice.' : `This session will use ${actualPracticeCount}. It will not fill a shortfall from outside this scope.`}</p>}
+        </div>}
         {confirmReplacement && practice && practice.status !== 'completed' && <div className="practice-replacement-confirmation" role="alert" aria-labelledby="replace-practice-title">
           <h2 id="replace-practice-title">Start a new practice session?</h2>
           <p>Starting will end your previous practice session. Its submitted answers and feedback will remain saved, but it will no longer be resumable.</p>
-          <div className="practice-actions"><button className="text-button" disabled={practiceBusy} onClick={cancelSetup}>Cancel</button><button className="primary" disabled={practiceBusy} onClick={() => void startPractice(true)}>{practiceBusy ? 'Starting…' : 'End previous and start'}</button></div>
+          <div className="practice-actions"><button className="text-button" disabled={practiceBusy} onClick={cancelSetup}>Cancel</button><button className="primary" disabled={practiceBusy || eligibilityLoading || eligiblePracticeCount === undefined || eligiblePracticeCount === 0 || Boolean(practiceScopeValidation)} onClick={() => void startPractice(true)}>{practiceBusy ? 'Starting…' : 'End previous and start'}</button></div>
         </div>}
-        {!confirmReplacement && <div className="practice-actions"><button className="text-button" onClick={cancelSetup}>Cancel</button><button className="primary" disabled={practiceBusy} onClick={() => void startPractice()}>{practiceBusy ? 'Preparing…' : 'Start practice'}</button></div>}
+        {!confirmReplacement && <div className="practice-actions"><button className="text-button" onClick={cancelSetup}>Cancel</button><button className="primary" disabled={practiceBusy || eligibilityLoading || eligiblePracticeCount === undefined || eligiblePracticeCount === 0 || Boolean(practiceScopeValidation)} onClick={() => void startPractice()}>{practiceBusy ? 'Preparing…' : 'Start practice'}</button></div>}
       </section>
     </main>}
 
@@ -487,7 +549,7 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
           <p>{practice.quizGenerationError ?? (practice.quizGenerationStatus === 'pending' ? 'Your session is saved. Check its status without starting another generation.' : 'Margin rejected or could not generate a reliable set of four-choice questions.')}</p>
           <div className="practice-actions">{practice.quizGenerationStatus === 'couldntSave' && practice.quizRecoveryToken
             ? <button className="primary" disabled={practiceBusy} onClick={() => void retryQuiz(true)}>{practiceBusy ? 'Saving…' : 'Retry saving'}</button>
-            : practice.quizGenerationStatus === 'failed' && <button className="primary" disabled={practiceBusy} onClick={() => void retryQuiz()}>{practiceBusy ? 'Preparing…' : 'Try again'}</button>}
+            : (practice.quizGenerationStatus === 'failed' || practice.quizGenerationStatus === 'pending') && <button className="primary" disabled={practiceBusy} onClick={() => void retryQuiz()}>{practiceBusy ? 'Preparing…' : 'Retry generation'}</button>}
             <button className="secondary-button" disabled={practiceBusy} onClick={() => void reloadPractice()}>{practiceBusy ? 'Checking…' : 'Check saved session'}</button><button className="text-button" onClick={exitPractice}>Exit practice</button></div>
         </div> : reviewingItem ? <article className={`practice-feedback ${reviewingItem.correct ? 'is-correct' : 'needs-review'}`}>
           <p className="eyebrow">Question {reviewingItem.order + 1} feedback</p>
@@ -520,7 +582,7 @@ export function VocabularyNotes({ accountId, bookId, onBack, onBooks }: Props) {
           <div className="written-overview-list">{overviewDrafts.map(({ item, draft }) => <div key={item.id} className="written-overview-row"><div><strong>{item.selectedText}</strong><span>{completeDraft(draft) ? 'Answered' : item.writtenSkipped ? 'Skipped' : 'Not answered'}</span></div><button className="text-button" disabled={practiceBusy} onClick={() => editWrittenDraft(item.id)}>Edit</button></div>)}</div>
           {practice.writtenBatchStatus === 'failed' && <div className="practice-save-warning" role="alert"><p>{practice.writtenBatchError ?? 'Margin could not review these responses. Your writing remains saved.'}</p></div>}
           {practice.writtenBatchStatus === 'couldntSave' && <div className="practice-save-warning" role="alert"><p>{practice.writtenBatchError}</p><button className="secondary-button" disabled={practiceBusy} onClick={() => void submitWrittenBatch(true)}>{practiceBusy ? 'Saving…' : 'Retry saving'}</button></div>}
-          <div className="practice-actions"><button className="secondary-button" disabled={practiceBusy || writtenItems.length === 0} onClick={() => editWrittenDraft(writtenItems[0].id)}>Return and edit</button><button className="primary" disabled={practiceBusy || writtenAnsweredCount === 0 || practice.writtenBatchStatus === 'couldntSave'} onClick={() => void submitWrittenBatch()}>{practiceBusy ? 'Reviewing your responses…' : practice.writtenBatchStatus === 'failed' ? 'Try review again' : 'Submit for review'}</button></div>
+          <div className="practice-actions"><button className="secondary-button" disabled={practiceBusy || writtenItems.length === 0} onClick={() => editWrittenDraft(writtenItems[0].id)}>Return and edit</button><button className="primary" disabled={practiceBusy || writtenAnsweredCount === 0 || practice.writtenBatchStatus === 'couldntSave'} onClick={() => void submitWrittenBatch()}>{practiceBusy ? 'Reviewing your responses…' : practice.writtenBatchStatus === 'failed' ? 'Retry assessment' : 'Submit for review'}</button></div>
         </section> : writtenReviewItem && writtenReviewAttempt && (writtenReviewAttempt.status === 'ready' || writtenReviewAttempt.status === 'couldntSave') ? <article className="written-review-page">
           <button type="button" className="text-button written-review-all-results" onClick={returnToWrittenResults}>← All results</button>
           <header className="written-review-title">

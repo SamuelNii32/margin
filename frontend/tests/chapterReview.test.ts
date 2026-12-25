@@ -60,7 +60,9 @@ test('reader review invitation remains limited to learning sections', () => {
 test('generation and batch results stay strictly grounded and matched', () => {
   assert.match(service, /output\.Questions\.Count != 3/)
   assert.match(service, /Use every supplied paragraph as source coverage/)
-  assert.match(service, /Review feedback did not match every submitted response/)
+  assert.match(service, /ReviewAssessmentValidationException\("missing_item_id"\)/)
+  assert.match(service, /ReviewAssessmentValidationException\("duplicate_item_id"\)/)
+  assert.match(service, /ReviewAssessmentValidationException\("unexpected_item_id"\)/)
   assert.match(service, /answer\.Contains\(correction\.Original, StringComparison\.Ordinal\)/)
   assert.match(service, /WritingFeedbackAvailability = availability/)
   assert.match(service, /unknown_source_paragraph_id/)

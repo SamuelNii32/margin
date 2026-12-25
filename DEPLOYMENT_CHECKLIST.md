@@ -511,8 +511,8 @@ Do not capture Authorization, cookies, questions, choices, vocabulary, answers, 
 ## Ordered implementation gates
 
 1. **Written-assessment contract consistency - implemented locally, not deployed.** Prompt, strict schema descriptions, and validator now allow a correction only when writing is explicitly meaningful and usage or grammar is wrong, but not when both are correct and never for meaningless writing. Drafts, stable IDs, strict batch matching, explicit retry, atomic saving, and save-only recovery are unchanged. Focused tests passed 65/65, the full backend suite passed 308/308, and the Release API build succeeded. A future release needs an API rebuild only; no migration, setting, frontend deployment, or backfill is required for Stage 1.
-2. **Quick Quiz diagnosis and recovery.** Use the diagnostic above to fix the confirmed hosted phase. Independently preserve resume pointers on temporary GET failure and offer an explicit server-approved retry for stale Pending generation. Never retry AI automatically.
-3. **Inclusive section ranges.** Add start/end section selection in saved reading order and a backward-compatible API contract. Candidate selection remains owner/book/range scoped and reuses current deduplication, mistake prioritization, recency rotation, and persisted Resume snapshots.
+2. **Quick Quiz diagnosis and recovery - recovery hardening implemented locally, historical cause unverified.** Temporary GET failures preserve resume pointers; ambiguous starts retain stable request/session IDs; stale Pending generation can be retried only explicitly and only after the server permits it. Use the diagnostic above if the hosted failure recurs. Never retry AI automatically.
+3. **Inclusive section ranges - implemented locally.** Start/end section selection follows saved reading order through a backward-compatible API contract and shared eligibility resolver. Candidate selection remains owner/book/range scoped and reuses current deduplication, mistake prioritization, recency rotation, and persisted Resume snapshots.
 
 Each stage requires backend/frontend tests appropriate to its touched layer, deterministic/mocked AI, and no paid provider call. Before any future release, run the production builds and an isolated authenticated browser journey; do not infer hosted behavior from deterministic tests.
 
@@ -521,4 +521,23 @@ Each stage requires backend/frontend tests appropriate to its touched layer, det
 - `suggestedCorrection` is approved for incorrect usage **or** grammar; Stage 1 implements this locally.
 - Range selectors will show all saved sections in order and label each section type, including introductions and part headings.
 - An unsectioned note qualifies only when its stable paragraph anchor lies inside the inclusive selected boundaries; whole-book practice continues to include all owned Ready notes.
-- Supply the minimal Quick Quiz phase evidence above. This is the only outstanding diagnostic needed before stage 2 is scoped.
+- Supply the minimal Quick Quiz phase evidence above if the hosted problem recurs. It remains necessary to identify the historical failure even though the independent recovery gaps are now fixed locally.
+## Vocabulary scope and recovery update - 2026-12-23
+
+- Ready locally: Notes and Practice share all-book, one-section, and inclusive range scopes; the API owns boundary/ownership validation and authoritative eligible expression/sense counting; saved sessions retain their original target snapshots and order.
+- Ready locally: temporary resume failures preserve account/book-scoped references, interrupted starts can recover by their stable request/session ID, and learner actions distinguish provider generation/assessment retries from save-only retries. No background AI retry was added.
+- Historical Quick Quiz report: still unverified in hosted evidence. Current deterministic generation/loading/answer/save paths pass, but that does not identify the earlier failure phase. Use the minimal structured Network diagnostic in `VOCABULARY_ARCHITECTURE_AUDIT.md` if it recurs.
+- Release requirement: deploy both `margin-api` and `margin-web` together. There is no database migration, backfill, secret, or new Render variable for this change. The last confirmed hosted baseline remains all 18 migrations applied and verified.
+- Acceptance after deployment: with an invited test account, verify Notes and Practice counts for one section and an inclusive range; verify a short range does not borrow targets; resume an existing session after changing the setup filters; exercise Quick Quiz generation failure versus save-only recovery; and confirm phone selectors fit without horizontal scrolling.
+- Not yet verified: authenticated hosted journey, real-provider behavior, and physical iPhone Safari. No hosted operation was performed during local implementation.
+
+### Final local release review
+
+- Backend tests: 323/323 passed. Frontend tests: 120/120 passed. Release `Margin.slnx` build and frontend production build passed; EF reports no pending model changes.
+- The former frontend failure was reproduced against unchanged `HEAD` and was an outdated source assertion, not a vocabulary regression. It now preserves meaningful coverage by checking the current strict missing/duplicate/unexpected review item-ID reasons.
+- Rendered isolated Chromium screenshots were opened at 390, 768, and 1365 CSS px. The phone journey includes long titles, From/Through range selection, authoritative counts, empty and network-error recovery, reversed ranges, and Resume. Evidence is under `frontend/artifacts/browser/vocabulary-scope-review/`.
+- **Migration:** none. Do not run the Supabase Apply helper for this release; hosted migration 18 remains the confirmed baseline.
+- **Configuration:** none. No Render, Supabase Auth/Storage, database, CORS, AllowedHosts, AI-budget, or secret value changes.
+- **Deployment order when separately authorized:** rebuild `margin-api` from this commit first; verify `/api/health` and an authenticated eligibility request; then rebuild `margin-web` from the same commit. This order keeps the old frontend compatible while the additive API contract arrives. No manual database step.
+- **Rollback:** restore the prior `margin-web` build, then the prior `margin-api` build. Existing practice sessions and notes need no rollback or conversion because their persisted target snapshots and schema are unchanged.
+- Still requires hosted acceptance: two-account ownership checks, Notes/Practice count parity, changed-filter Resume, the phase-specific Quick Quiz failure/recovery paths, and phone use. Physical iPhone Safari and real-provider quality remain unverified.

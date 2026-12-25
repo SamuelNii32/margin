@@ -1,7 +1,11 @@
 namespace Margin.Api.VocabularyPractice;
 
-public sealed record StartPracticeRequest(Guid? SectionId, int Count, Guid RequestId, string? Mode = null);
-public sealed record ReplacePracticeRequest(Guid PreviousSessionId, Guid? SectionId, int Count, Guid RequestId, string? Mode = null);
+public sealed record PracticeScopeRequest(Guid? SectionId = null, Guid? StartSectionId = null, Guid? EndSectionId = null);
+public sealed record PracticeEligibilityDto(int EligibleCount, string ScopeTitle);
+public sealed record StartPracticeRequest(Guid? SectionId, int Count, Guid RequestId, string? Mode = null,
+    Guid? StartSectionId = null, Guid? EndSectionId = null);
+public sealed record ReplacePracticeRequest(Guid PreviousSessionId, Guid? SectionId, int Count, Guid RequestId, string? Mode = null,
+    Guid? StartSectionId = null, Guid? EndSectionId = null);
 public sealed record SubmitRecognitionRequest(string? Answer, bool NotSure, Guid SubmissionId);
 public sealed record StartWrittenRequest(Guid RequestId);
 public sealed record SubmitWrittenRequest(string Meaning, string Sentence, Guid SubmissionId);

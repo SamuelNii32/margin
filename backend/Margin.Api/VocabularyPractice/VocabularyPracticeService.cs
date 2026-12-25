@@ -43,7 +43,7 @@ public sealed class VocabularyPracticeService
     {
         var duplicate = await SessionQuery(false).SingleOrDefaultAsync(x => x.Id == request.RequestId && x.OwnerId == ownerId && x.BookId == bookId, ct);
         if (duplicate is not null) return Map(duplicate);
-        var session = await BuildSessionAsync(ownerId, bookId, request.SectionId, request.Count, request.RequestId, request.Mode, ct);
+        var session = await BuildSessionAsync(ownerId, bookId, new(request.SectionId, request.StartSectionId, request.EndSectionId), request.Count, request.RequestId, request.Mode, ct);
         if (session is null) return null;
         db.VocabularyPracticeSessions.Add(session);
         try { await db.SaveChangesAsync(ct); }
@@ -64,7 +64,7 @@ public sealed class VocabularyPracticeService
         var duplicate = await SessionQuery(false).SingleOrDefaultAsync(x => x.Id == request.RequestId && x.OwnerId == ownerId && x.BookId == bookId, ct);
         if (duplicate is not null) return Map(duplicate);
 
-        var session = await BuildSessionAsync(ownerId, bookId, request.SectionId, request.Count, request.RequestId, request.Mode, ct);
+        var session = await BuildSessionAsync(ownerId, bookId, new(request.SectionId, request.StartSectionId, request.EndSectionId), request.Count, request.RequestId, request.Mode, ct);
         if (session is null) return null;
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -104,7 +104,15 @@ public sealed class VocabularyPracticeService
             : Map(await SessionQuery(false).SingleAsync(x => x.Id == session.Id && x.OwnerId == ownerId && x.BookId == bookId, ct));
     }
 
-    private async Task<VocabularyPracticeSession?> BuildSessionAsync(Guid ownerId, Guid bookId, Guid? sectionId, int count,
+    public async Task<PracticeEligibilityDto?> GetEligibilityAsync(Guid ownerId, Guid bookId, PracticeScopeRequest request, CancellationToken ct)
+    {
+        var scope = await ResolveScopeAsync(ownerId, bookId, request, ct);
+        if (scope is null) return null;
+        var notes = await LoadScopedNotesAsync(ownerId, bookId, scope, ct);
+        return new(notes.Select(CandidateKey).Distinct(StringComparer.Ordinal).Count(), scope.Title);
+    }
+
+    private async Task<VocabularyPracticeSession?> BuildSessionAsync(Guid ownerId, Guid bookId, PracticeScopeRequest requestedScope, int count,
         Guid requestId, string? requestedMode, CancellationToken ct)
     {
         var mode = ParseMode(requestedMode);
@@ -112,26 +120,9 @@ public sealed class VocabularyPracticeService
             throw new ArgumentException("Choose 3, 5, or 10 words for written practice.");
         if (mode != VocabularyPracticeSessionMode.Written && count is not (10 or 15))
             throw new ArgumentException("Choose 10 or 15 words for a quick quiz.");
-        var book = await db.Books.AsNoTracking().SingleOrDefaultAsync(x => x.Id == bookId && x.OwnerId == ownerId, ct);
-        if (book is null) return null;
-
-        int? start = null, end = null;
-        string scopeTitle = "Whole book";
-        Guid? scopeStartId = null, scopeEndId = null;
-        if (sectionId is Guid selectedSectionId)
-        {
-            var section = await db.Chapters.AsNoTracking().SingleOrDefaultAsync(x => x.Id == selectedSectionId && x.BookId == bookId, ct)
-                ?? throw new ArgumentException("That reading section is not part of this book.");
-            start = section.StartReadingOrder; end = section.EndReadingOrder; scopeTitle = section.Title;
-            scopeStartId = section.StartParagraphId;
-            scopeEndId = await db.Paragraphs.Where(x => x.BookId == bookId && x.ReadingOrder == end).Select(x => (Guid?)x.Id).SingleAsync(ct);
-        }
-
-        var notes = await (from note in db.VocabularyNotes.AsNoTracking()
-                           join paragraph in db.Paragraphs.AsNoTracking() on note.ParagraphId equals paragraph.Id
-                           where note.OwnerId == ownerId && note.BookId == bookId && note.Status == VocabularyGenerationStatus.Ready
-                               && (start == null || paragraph.ReadingOrder >= start && paragraph.ReadingOrder <= end)
-                           select note).ToListAsync(ct);
+        var scope = await ResolveScopeAsync(ownerId, bookId, requestedScope, ct);
+        if (scope is null) return null;
+        var notes = await LoadScopedNotesAsync(ownerId, bookId, scope, ct);
         var practiceHistory = await db.VocabularyPracticeItems.AsNoTracking().Include(x => x.Session)
             .Include(x => x.WrittenAttempts)
             .Where(x => x.Session.OwnerId == ownerId && x.Session.BookId == bookId)
@@ -148,8 +139,8 @@ public sealed class VocabularyPracticeService
         var selected = RotateCandidates(candidates, count);
 
         var priorSessions = await db.VocabularyPracticeSessions.AsNoTracking().Include(x => x.Items)
-            .Where(x => x.OwnerId == ownerId && x.BookId == bookId && x.ScopeStartParagraphId == scopeStartId
-                && x.ScopeEndParagraphId == scopeEndId)
+            .Where(x => x.OwnerId == ownerId && x.BookId == bookId && x.ScopeStartParagraphId == scope.StartParagraphId
+                && x.ScopeEndParagraphId == scope.EndParagraphId)
             .ToListAsync(ct);
         var previous = priorSessions.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).FirstOrDefault();
         if (previous is not null && candidates.Length > selected.Count)
@@ -166,7 +157,7 @@ public sealed class VocabularyPracticeService
 
         var now = clock.GetUtcNow();
         var session = new VocabularyPracticeSession { Id = requestId, OwnerId = ownerId, BookId = bookId,
-            ScopeStartParagraphId = scopeStartId, ScopeEndParagraphId = scopeEndId, ScopeTitle = scopeTitle,
+            ScopeStartParagraphId = scope.StartParagraphId, ScopeEndParagraphId = scope.EndParagraphId, ScopeTitle = scope.Title,
             Mode = mode, RequestedCount = count, CreatedAt = now, UpdatedAt = now };
         for (var i = 0; i < selected.Count; i++) session.Items.Add(CreateItem(selected[i].Note, i, mode));
         if (mode == VocabularyPracticeSessionMode.Written)
@@ -183,6 +174,41 @@ public sealed class VocabularyPracticeService
         }
         return session;
     }
+
+    private async Task<ResolvedPracticeScope?> ResolveScopeAsync(Guid ownerId, Guid bookId, PracticeScopeRequest request, CancellationToken ct)
+    {
+        var ownsBook = await db.Books.AsNoTracking().AnyAsync(x => x.Id == bookId && x.OwnerId == ownerId, ct);
+        if (!ownsBook) return null;
+        var hasSingle = request.SectionId is not null;
+        var hasRange = request.StartSectionId is not null || request.EndSectionId is not null;
+        if (hasSingle && hasRange) throw new ArgumentException("Choose either one section or a section range.");
+        if (!hasSingle && !hasRange) return new(null, null, null, null, "All saved vocabulary in this book");
+        if (hasRange && (request.StartSectionId is null || request.EndSectionId is null))
+            throw new ArgumentException("Choose both a starting and ending section.");
+
+        var sections = await db.Chapters.AsNoTracking().Where(x => x.BookId == bookId)
+            .OrderBy(x => x.Order).ThenBy(x => x.StartReadingOrder).ToListAsync(ct);
+        var startId = request.SectionId ?? request.StartSectionId!.Value;
+        var endId = request.SectionId ?? request.EndSectionId!.Value;
+        var start = sections.FirstOrDefault(x => x.Id == startId);
+        var end = sections.FirstOrDefault(x => x.Id == endId);
+        if (start is null || end is null) throw new ArgumentException("That saved reading section is no longer available. Choose the scope again.");
+        if (start.Order > end.Order || start.StartReadingOrder > end.EndReadingOrder)
+            throw new ArgumentException("The From section must come before or match the Through section.");
+        var endParagraphId = await db.Paragraphs.AsNoTracking()
+            .Where(x => x.BookId == bookId && x.ReadingOrder == end.EndReadingOrder)
+            .Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct)
+            ?? throw new ArgumentException("The selected range no longer matches this book. Choose the scope again.");
+        var title = start.Id == end.Id ? start.Title : $"{start.Title} through {end.Title}";
+        return new(start.StartReadingOrder, end.EndReadingOrder, start.StartParagraphId, endParagraphId, title);
+    }
+
+    private Task<List<VocabularyNote>> LoadScopedNotesAsync(Guid ownerId, Guid bookId, ResolvedPracticeScope scope, CancellationToken ct) =>
+        (from note in db.VocabularyNotes.AsNoTracking()
+         join paragraph in db.Paragraphs.AsNoTracking() on note.ParagraphId equals paragraph.Id
+         where note.OwnerId == ownerId && note.BookId == bookId && note.Status == VocabularyGenerationStatus.Ready
+             && (scope.StartReadingOrder == null || paragraph.ReadingOrder >= scope.StartReadingOrder && paragraph.ReadingOrder <= scope.EndReadingOrder)
+         select note).ToListAsync(ct);
 
     public async Task<PracticeSessionDto?> GetAsync(Guid ownerId, Guid bookId, Guid sessionId, CancellationToken ct)
     {
@@ -907,4 +933,6 @@ public sealed class VocabularyPracticeService
         public static readonly PracticeSummary Unpractised = new(0, false, null);
     }
     private sealed record PracticeCandidate(VocabularyNote Note, string Key, PracticeSummary History, string TieBreak);
+    private sealed record ResolvedPracticeScope(int? StartReadingOrder, int? EndReadingOrder, Guid? StartParagraphId,
+        Guid? EndParagraphId, string Title);
 }

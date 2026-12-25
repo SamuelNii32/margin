@@ -1,13 +1,13 @@
 # Margin vocabulary-practice architecture audit
 
-Date: 21 December 2026
-Status: Stage 1 implemented and verified locally; Stages 2-3 remain investigation/proposal only.
+Date: 23 December 2026
+Status: Stage 1 and the approved inclusive-range/UI stage are implemented and verified locally. The historical hosted Quick Quiz failure remains unverified.
 
 ## Executive result
 
 Margin already has a durable, owner-scoped vocabulary-practice architecture: saved vocabulary is selected into a persisted session, targets and order are snapshotted, AI generation is explicit and bounded, and validated provider output is saved before it is shown. Resume and save-only recovery reuse persisted work rather than regenerating it.
 
-The audit confirmed one written-assessment contract defect, now fixed locally in Stage 1. It also found two Quick Quiz recovery gaps, but neither gap is yet proven to be the cause of the reported hosted failure. Inclusive section ranges are a separate product improvement and can reuse the current selection, rotation, ownership, and session snapshot mechanisms.
+The audit confirmed one written-assessment contract defect, fixed locally in Stage 1. It also found two Quick Quiz recovery gaps; both are now hardened locally, but neither is proven to be the cause of the reported hosted failure. Inclusive section ranges now reuse the existing selection, rotation, ownership, and session snapshot mechanisms.
 
 No paid provider call or hosted request was made. Focused backend tests passed 67/67 and the full frontend suite passed 117/117 with isolated/deterministic fixtures.
 
@@ -79,7 +79,7 @@ Important boundaries:
 
 - A note remains the source record. A practice item snapshots the selected expression, meaning, source sentence/page, and order so later note removal or chapter-map edits do not rewrite an existing session.
 - `VocabularyPracticeSession.OwnerId` and `BookId` are checked on every service lookup. Nested item/attempt access is reached through that owned session.
-- Scope is currently either whole book or one section, persisted as `ScopeStartParagraphId`, `ScopeEndParagraphId`, and `ScopeTitle`.
+- Scope can be whole book, one saved section, or an inclusive saved-section range. The resolved snapshot remains persisted as `ScopeStartParagraphId`, `ScopeEndParagraphId`, and `ScopeTitle`.
 - Written attempts preserve revisions. `ActiveWrittenAttemptId` prevents a late result from replacing a newer revision.
 - Session-level batch attempt ID, input hash, and lease prevent competing written batches. Quiz generation has a persisted attempt ID and status.
 - Provider model/label and sanitized failures are persisted; learner text is not written to provider diagnostic logs.
@@ -232,21 +232,22 @@ That single observation normally identifies the phase:
 
 Only if the response reports generation failure is the matching sanitized Render line needed: `AI call operation=vocabulary_quiz_generation ...`. Its outcome, token counts, finish reason, and safe provider error type/code/parameter are sufficient. Raw provider content is neither necessary nor safe.
 
-## Inclusive section-range design
+## Inclusive section-range implementation
 
-### Proposed learner journey
+### Learner journey
 
-Practice setup gains **From section** and **Through section**. End choices are limited to the selected start or a later section in the book's saved reading order.
+Notes and Practice setup now share **All saved vocabulary in this book**, **One section**, and **Section range** modes. A range displays explicit **From** and **Through** selectors in the book's saved reading order. Reversed ranges remain visible but are rejected with a plain, accessible validation message rather than silently changing the learner's choice.
 
 Example: selecting Chapter 2 through Chapter 5 and requesting 10 words builds one eligible pool from both inclusive boundaries. If 14 distinct word/sense targets exist, existing ranking and rotation choose 10. If only 6 exist, the session clearly says it will use 6 and never imports four words from Chapter 1 or 6.
 
-### Proposed API and selection behavior
+### API and selection behavior
 
-- Add nullable `StartSectionId` and `EndSectionId`; retain the current `SectionId` temporarily as a backward-compatible single-section request.
+- Added nullable `StartSectionId` and `EndSectionId`; retained `SectionId` as the backward-compatible single-section request.
 - Resolve both IDs only after verifying the owned book; require both to belong to that book and reject reversed ranges.
 - Translate the range to the start section's first reading order through the end section's last reading order, inclusive.
 - Build the candidate pool first, then reuse existing deduplication, current-outcome ranking, recency rotation, request-seeded tie ordering, and consecutive-set avoidance unchanged.
-- Selection performs zero AI calls.
+- `POST /api/books/{bookId}/vocabulary-practice/eligibility` resolves the identical owned scope and returns the authoritative deduplicated eligible count without an AI call. Session creation uses the same resolver.
+- Selection and Notes filtering perform zero AI calls.
 - Persist the resolved paragraph-boundary snapshot and a readable scope title. Existing session targets and order remain authoritative for Resume and retry.
 
 ### Edge cases
@@ -258,6 +259,24 @@ Example: selecting Chapter 2 through Chapter 5 and requesting 10 words builds on
 - Unsectioned note: include it in a range only when its stable paragraph reading order lies inside the resolved boundaries; otherwise exclude it. Whole-book scope continues to include it.
 - Changed chapter map: a new session uses the current confirmed map. A persisted session retains its original scope snapshot, targets, order, answers, and feedback. It is not silently recalculated or erased.
 - Deleted note: an already persisted session remains usable because the item contains a snapshot.
+
+### UI and recovery implementation
+
+- `frontend/src/vocabularyScope.ts` owns saved-order sorting, readable type labels, inclusive boundary checks, note filtering by stable paragraph reading order, request mapping, and expression/sense counting.
+- `frontend/src/components/VocabularyScopeControls.tsx` is the shared accessible scope control used by Notes and Practice. Selects are 48 px high; radio rows retain 44 px touch targets; range selectors stack on phones; long titles stay inside the control without widening the viewport.
+- Notes filter already-loaded, owner-scoped notes by paragraph reading order. This includes an unsectioned note only when its stable anchor falls within the chosen boundaries.
+- The browser keeps a second account/book-scoped pending-session reference while a start request is ambiguous. Because the request ID is also the server session ID, reload can recover a session that was persisted before the response was lost.
+- A temporary resume/network failure no longer deletes the saved pointer. Only a confirmed 404 removes it. The learner receives **Check saved practice** instead.
+- Quick Quiz actions now distinguish **Retry generation** (a possible provider call) from **Retry saving** (validated output only). A Pending reservation is never retried automatically; an explicit retry is rejected while its bounded lease is active and becomes eligible after expiry.
+- Written batch failure uses **Retry assessment**; save-only recovery remains **Retry saving**. Drafts, prior feedback, stable submission IDs, duplicate suppression, and account scoping are unchanged.
+
+### Verification and remaining uncertainty
+
+- Deterministic backend coverage proves inclusive boundaries, short-pool isolation, duplicate sense handling, reversed/missing/foreign scope rejection, owner isolation, and stable resume after section-map removal.
+- Existing deterministic coverage continues to prove Quick Quiz malformed-output failure, explicit-only generation retry, duplicate recognition submission, and save-only recovery. New coverage proves a live Pending reservation makes zero extra calls and an expired reservation generates only after explicit retry.
+- Frontend unit coverage proves scope ordering/type labels, unsectioned anchor inclusion, duplicate-sense counting, reversed-range validation, account/book-scoped resume references, and distinct retry labels.
+- A built isolated React fixture using the actual shared component and production styles was inspected at exact 390, 768, and 1365 CSS-pixel viewports. All reported `scrollWidth` values matched `innerWidth`; phone selects measured 48 px, radio rows 44 px, and keyboard focus was visible. Screenshots are under `frontend/artifacts/browser/vocabulary-scope/`.
+- This does **not** establish the cause of the earlier hosted Quick Quiz report. No hosted request/log, authenticated hosted flow, physical iPhone Safari, or real-provider quality check was performed.
 
 No migration is currently expected: the existing session already persists scope paragraph boundaries, title, item snapshots, and order. Implementation should reassess this only if product requirements demand preserving the start/end chapter IDs themselves for auditing or relabelling.
 
@@ -292,10 +311,10 @@ No migration is currently expected: the existing session already persists scope 
 
 - Written prompt/schema and validator disagreed about corrections when grammar was correct. Fixed and verified locally in Stage 1; not deployed.
 
-### Recovery gaps not proven to explain the reported Quick Quiz failure
+### Original recovery gaps and current status
 
-- A transient Resume GET failure deletes the local session pointer.
-- An interrupted start can orphan the browser from a server session or leave a stale Pending state without an exposed post-lease retry.
+- Fixed locally: a transient Resume GET failure preserves the local session pointer and exposes **Check saved practice**.
+- Fixed locally: an interrupted start preserves its stable request/session ID; Pending exposes an explicit retry that the server rejects during the live lease and accepts after expiry.
 - Recognition `SubmissionId` is transmitted but not persisted; state-based idempotency works after save, while concurrent submission needs stronger proof.
 
 ### Design improvements
@@ -330,7 +349,7 @@ Acceptance tests:
 
 ### Stage 2 - Quick Quiz diagnosis and recovery
 
-First collect the minimal hosted diagnostic above. Fix the confirmed phase, then separately harden temporary resume failure and stale Pending recovery without auto-retrying generation.
+Status: recovery hardening implemented and verified locally. The minimal hosted diagnostic is still required to identify the historical failure phase; current success is not treated as proof that occurrence was fixed.
 
 Acceptance tests:
 
@@ -345,7 +364,7 @@ Acceptance tests:
 
 ### Stage 3 - inclusive section ranges
 
-Add the backward-compatible request contract and two-select UI after stages 1-2 are stable.
+Status: implemented and verified locally with the backward-compatible request contract, shared Notes/Practice controls, and authoritative eligibility endpoint.
 
 Acceptance tests:
 
@@ -377,3 +396,16 @@ Acceptance tests:
 - Full backend suite after Stage 1: 308/308 passed.
 - Stage 1 Release API build: succeeded with 0 errors and the existing `Microsoft.Bcl.Cryptography` NU1903 advisory.
 - No database row, hosted service, migration, credential, provider call, commit, push, or deployment was changed.
+- Vocabulary range/recovery verification: focused backend service tests 36/36, full backend suite 323/323, and focused frontend scope/practice/draft tests 20/20; Release solution and frontend production builds passed. The Release build retains the existing `Microsoft.Bcl.Cryptography` NU1903 advisory.
+- The initially failing chapter-review assertion also failed against unchanged `HEAD`: the test and service hashes matched `HEAD`, while the assertion still expected a removed generic error sentence. Coverage now checks the current strict `missing_item_id`, `duplicate_item_id`, and `unexpected_item_id` validation reasons. No chapter-review runtime behavior was changed. The complete frontend run passes 120/120.
+- Exact isolated Chromium layout checks at 390, 768, and 1365 CSS px had `scrollWidth === innerWidth`. The 390 px journey exercised long section titles, range controls, the eligible count, zero eligible vocabulary, reversed-range validation, temporary network recovery, and Resume with persisted ordered targets. Screenshots were opened and inspected under `frontend/artifacts/browser/vocabulary-scope-review/`. This was a rendered isolated fixture using the production controls and scope functions, not physical iPhone Safari or an authenticated hosted journey.
+
+## Final review conclusion
+
+The scoped implementation passes review. Notes and Practice use the same saved-section ordering and inclusive paragraph-reading-order boundaries; Practice additionally resolves those boundaries and eligibility inside the owner-authorized backend aggregate. The API never accepts an owner ID from the browser. Existing sessions remain snapshots, so Resume does not reselect, reorder, or borrow targets after filter or chapter-map changes.
+
+Ambiguous starts keep one account/book-scoped request ID. Reopening checks that persisted session and does not generate; a duplicate Start with the same ID returns the existing session. Concurrent quiz creation, active generation leases, completed submissions, and protected save-only recovery are covered by counting tests. Provider retries remain explicit, while Retry saving performs zero provider calls.
+
+Remaining limitations are evidence boundaries, not hidden pass claims: the historical hosted Quick Quiz failure phase is still unknown; no authenticated hosted account journey, real provider request, or physical iPhone Safari run was performed; and the isolated browser fixture does not prove Render/Supabase integration. The existing `Microsoft.Bcl.Cryptography` NU1903 advisory remains unrelated release debt.
+
+Release requirements: there is no EF model change, migration, backfill, secret, or new environment variable. Deploy the API from the same commit first, verify health/authenticated eligibility, then rebuild the web service. Both services are required because the API adds the range/eligibility contract and the frontend consumes it. Hosted Supabase remains at the verified 18-migration baseline.

@@ -7,6 +7,7 @@ public static class VocabularyPracticeEndpoints
     public static IEndpointRouteBuilder MapVocabularyPracticeEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/books/{bookId:guid}/vocabulary-practice");
+        group.MapPost("/eligibility", Eligibility);
         group.MapPost("/sessions", Start);
         group.MapPost("/sessions/replace", Replace);
         group.MapGet("/sessions/{sessionId:guid}", Get);
@@ -21,6 +22,9 @@ public static class VocabularyPracticeEndpoints
         group.MapPost("/written/batch/retry-save", RetryWrittenBatchSave);
         return endpoints;
     }
+    private static async Task<IResult> Eligibility(Guid bookId, PracticeScopeRequest request, VocabularyPracticeService service, ICurrentUser user, CancellationToken ct)
+    { try { var result = await service.GetEligibilityAsync(user.UserId, bookId, request, ct); return result is null ? Results.NotFound() : Results.Ok(result); }
+      catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message, code = "invalid_practice_scope" }); } }
     private static async Task<IResult> Start(Guid bookId, StartPracticeRequest request, VocabularyPracticeService service, ICurrentUser user, CancellationToken ct)
     { try { var result = await service.StartAsync(user.UserId, bookId, request, ct); return result is null ? Results.NotFound() : Results.Ok(result); }
       catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }
